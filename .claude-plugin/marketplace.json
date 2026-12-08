@@ -1,0 +1,11 @@
+{
+  "name": "recall-mem",
+  "owner": { "name": "recall-mem" },
+  "plugins": [
+    {
+      "name": "recall-mem",
+      "source": "./",
+      "description": "Persistent memory for Claude Code."
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+# Tính năng
+
+## Đã có (v0.1.0)
+
+- [x] Hook Claude Code: SessionStart, UserPromptSubmit, PostToolUse, SessionEnd (đóng gói thành plugin)
+- [x] Worker chạy nền trên 127.0.0.1, tự khởi động khi hook chạy lần đầu
+- [x] Hàng đợi bền vững trong SQLite, xử lý theo lô, thử lại có giới hạn
+- [x] Nén bằng Claude với structured outputs và cơ chế fallback khi bị từ chối
+- [x] Observations có loại, tiêu đề, diễn giải, facts, concepts, files
+- [x] Tóm tắt mỗi phiên khi phiên kết thúc
+- [x] Đưa trí nhớ vào phiên mới, có giới hạn token
+- [x] Tìm kiếm toàn văn FTS5, không phân biệt dấu (tiếng Việt)
+- [x] MCP tools: `search`, `timeline`, `get_observations`, `recent_sessions`
+- [x] Trang web xem và tìm kiếm trí nhớ
+- [x] Lọc dữ liệu riêng tư bằng thẻ `<private>`, bỏ qua tool theo cấu hình
+- [x] Test (vitest), lint, CI
+
+## Ý tưởng tiếp theo (chưa làm)
+
+- [ ] Tìm kiếm theo ngữ nghĩa (embedding / vector)
+- [ ] Gộp và dọn các observation trùng lặp
+- [ ] Xuất / nhập trí nhớ (JSON)
+- [ ] Xoá trí nhớ theo project hoặc phiên từ trang web
+- [ ] Đọc transcript để lấy câu trả lời của Claude, không chỉ các lần gọi tool
+
+## Tính năng bạn yêu cầu thêm
+
+<!-- Ghi các tính năng mới vào đây: mỗi tính năng một mục, kèm mô tả ngắn và tiêu chí hoàn thành. -->

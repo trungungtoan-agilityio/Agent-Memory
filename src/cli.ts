@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ClaudeCompressor } from "./compress/compressor.js";
+import { dbPath, ensureHome, loadSettings, workerUrl } from "./config.js";
+import { buildContext } from "./context/builder.js";
+import { Store } from "./db/store.js";
+import { HOOK_EVENTS, isWorkerUp, runHook, spawnWorker, type HookEvent } from "./hooks/client.js";
+import { runMcp } from "./mcp/server.js";
+import { projectFor } from "./project.js";
+import { Processor, type Logger } from "./worker/processor.js";
+import { createWorker } from "./worker/server.js";
+
+const USAGE = `recall-mem — persistent memory for Claude Code
+
+Usage:
+  recall-mem worker                 run the worker in the foreground
+  recall-mem start | stop | status  manage the background worker
+  recall-mem hook <event>           hook entry (${Object.keys(HOOK_EVENTS).join(", ")}); reads JSON on stdin
+  recall-mem mcp                    run the MCP server on stdio
+  recall-mem context [cwd]          print the context a new session would get
+  recall-mem search <words…>        search observations of the current project
+`;
+
+const logger: Logger = {
+  info: (m) => console.log(`${new Date().toISOString()} ${m}`),
+  error: (m) => console.error(`${new Date().toISOString()} ERROR ${m}`),
+};
+
+function openStore(): Store {
+  ensureHome();
+  return new Store(dbPath());
+}
+
+async function runWorker(): Promise<void> {
+  const settings = loadSettings();
+  const home = ensureHome();
+  const store = openStore();
+  const processor = new Processor(store, new ClaudeCompressor(settings), settings, logger);
+  const server = createWorker(store, processor, settings);
+  const pidFile = join(home, "worker.pid");
+
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "EADDRINUSE") logger.error(`port ${settings.port} is in use; is a worker already running?`);
+    else logger.error(err.message);
+    process.exit(1);
+  });
+  server.listen(settings.port, "127.0.0.1", () => {
+    writeFileSync(pidFile, String(process.pid));
+    logger.info(`worker listening on ${workerUrl(settings)}`);
+    void processor.kick();
+  });
+  // Pick up leftovers (sessions that never sent an end event, retries).
+  const sweep = setInterval(() => void processor.kick(), 60_000);
+
+  const shutdown = () => {
+    clearInterval(sweep);
+    server.close();
+    store.close();
+    rmSync(pidFile, { force: true });
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+async function main(argv: string[]): Promise<void> {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case "worker":
+      return runWorker();
+    case "start": {
+      const settings = loadSettings();
+      if (await isWorkerUp(settings)) return console.log(`already running on ${workerUrl(settings)}`);
+      spawnWorker();
+      return console.log(`starting worker on ${workerUrl(settings)} (log: ${join(ensureHome(), "worker.log")})`);
+    }
+    case "stop": {
+      const pidFile = join(ensureHome(), "worker.pid");
+      if (!existsSync(pidFile)) return console.log("worker is not running");
+      process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM");
+      return console.log("worker stopped");
+    }
+    case "status": {
+      const settings = loadSettings();
+      if (!(await isWorkerUp(settings))) return console.log("worker: not running");
+      const stats = await (await fetch(`${workerUrl(settings)}/api/stats`)).json();
+      return console.log(`worker: running on ${workerUrl(settings)}\n${JSON.stringify(stats, null, 2)}`);
+    }
+    case "hook": {
+      const event = rest[0] as HookEvent;
+      if (!(event in HOOK_EVENTS)) throw new Error(`unknown hook event: ${rest[0] ?? "(none)"}`);
+      return runHook(event);
+    }
+    case "mcp":
+      return runMcp(openStore());
+    case "context": {
+      const store = openStore();
+      console.log(buildContext(store, projectFor(rest[0] ?? process.cwd()), loadSettings().context) || "(no memory yet)");
+      return store.close();
+    }
+    case "search": {
+      const store = openStore();
+      const found = store.searchObservations({ query: rest.join(" "), project: projectFor(process.cwd()) });
+      for (const o of found) console.log(`#${o.id} [${o.type}] ${o.title}`);
+      if (!found.length) console.log("nothing found");
+      return store.close();
+    }
+    default:
+      process.stdout.write(USAGE);
+      if (cmd && cmd !== "help" && cmd !== "--help") process.exitCode = 1;
+  }
+}
+
+main(process.argv.slice(2)).catch((err: Error) => {
+  console.error(`recall-mem: ${err.message}`);
+  process.exit(1);
+});

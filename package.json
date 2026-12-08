@@ -1,0 +1,43 @@
+{
+  "name": "recall-mem",
+  "version": "0.1.0",
+  "description": "Persistent memory for Claude Code: capture sessions with hooks, compress them with Claude, bring them back in new sessions.",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "NODE_OPTIONS=--no-warnings vitest run",
+    "test:watch": "vitest",
+    "worker": "node --no-warnings dist/cli.js worker",
+    "mcp": "node --no-warnings dist/cli.js mcp"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
+  },
+  "type": "module",
+  "bin": {
+    "recall-mem": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "files": [
+    "dist",
+    "viewer",
+    "hooks",
+    ".claude-plugin",
+    ".mcp.json"
+  ]
+}

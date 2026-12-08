@@ -1,0 +1,89 @@
+# recall-mem
+
+Persistent memory for [Claude Code](https://code.claude.com). recall-mem records what happens in each session, compresses it with Claude into short, searchable **observations** and **session summaries**, and brings the relevant ones back when a new session starts.
+
+```
+Claude Code ──hooks──▶ worker (127.0.0.1) ──▶ SQLite + FTS5 ◀── MCP tools (search, timeline, …)
+                          │                        ▲
+                          └── Claude API (compress) ┘          viewer: http://127.0.0.1:37888
+```
+
+## What it does
+
+| Moment | What happens |
+|---|---|
+| **SessionStart** | Recent summaries and an index of recent observations for the project are added to Claude's context. |
+| **UserPromptSubmit** | The prompt is stored (without `<private>…</private>` parts). |
+| **PostToolUse** | The tool call (input and output, cleaned and cut to size) is queued. |
+| *Background* | The worker sends queued calls to Claude in batches and stores the observations it writes. |
+| **SessionEnd** | Remaining calls are processed and a session summary is written. |
+
+Claude can look further back on its own with the MCP tools `search`, `timeline`, `get_observations` and `recent_sessions`.
+
+## Requirements
+
+- Node.js **22.13+** (uses the built-in `node:sqlite`; no native modules)
+- Claude API credentials, found the SDK's usual way: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or a profile from `ant auth login`
+
+## Install as a Claude Code plugin
+
+```bash
+git clone <this repo> recall-mem && cd recall-mem
+npm ci && npm run build
+claude plugin marketplace add "$PWD"
+claude plugin install recall-mem@recall-mem
+```
+
+The worker starts on its own the first time a hook runs. You can also manage it by hand:
+
+```bash
+node dist/cli.js start     # background worker
+node dist/cli.js status    # is it up, and counts
+node dist/cli.js stop
+node dist/cli.js context   # what a new session in this folder would get
+node dist/cli.js search sqlite lock
+```
+
+Open **http://127.0.0.1:37888** to browse and search the memory.
+
+## Settings
+
+`~/.recall-mem/settings.json` (every field optional):
+
+```json
+{
+  "port": 37888,
+  "model": "claude-opus-5-5",
+  "effort": "low",
+  "batchSize": 10,
+  "maxToolChars": 6000,
+  "skipTools": ["TodoWrite", "ListMcpResourcesTool", "mcp__recall-mem__*"],
+  "context": { "summaries": 5, "observations": 30, "tokenBudget": 4000 },
+  "maxAttempts": 3
+}
+```
+
+- `model` / `effort`: the compression model. `effort: "low"` keeps it cheap; for a cheaper model set e.g. `"model": "claude-haiku-5-5"`.
+- Requests use server-side refusal fallbacks (`fallbacks: "default"`), so a declined batch is retried on a fallback model inside the same call.
+
+Environment: `RECALL_MEM_HOME` (data folder, default `~/.recall-mem`), `RECALL_MEM_PORT`, `RECALL_MEM_PROJECT` (force the project name).
+
+## Privacy
+
+- Anything between `<private>` and `</private>` is removed before storage; a prompt that is entirely private is not stored.
+- Tool inputs and outputs are cut to `maxToolChars`.
+- The worker listens on `127.0.0.1` only. Data stays in `~/.recall-mem/recall-mem.db`, except what is sent to the Claude API for compression.
+
+## Development
+
+```bash
+npm ci
+npm run typecheck && npm run lint && npm test
+npm run build
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together and [docs/FEATURES.md](docs/FEATURES.md) for the feature list and what is planned.
+
+## License
+
+MIT

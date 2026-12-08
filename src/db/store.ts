@@ -1,0 +1,318 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type {
+  Observation,
+  ObservationDraft,
+  ObservationType,
+  Prompt,
+  RawEvent,
+  Session,
+  Summary,
+  SummaryDraft,
+} from "../types.js";
+import { migrate } from "./schema.js";
+
+type Row = Record<string, SQLInputValue>;
+
+export interface SearchOptions {
+  query?: string;
+  project?: string;
+  type?: ObservationType;
+  limit?: number;
+}
+
+/** All reads and writes of the memory database. */
+export class Store {
+  readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    migrate(this.db);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // ---- sessions -----------------------------------------------------------
+
+  /** Create the session if new; returns it either way. */
+  upsertSession(id: string, project: string, cwd: string, now = Date.now()): Session {
+    this.db
+      .prepare(
+        `INSERT INTO sessions (id, project, cwd, started_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET status = 'active', ended_at = NULL`,
+      )
+      .run(id, project, cwd, now);
+    return this.getSession(id)!;
+  }
+
+  getSession(id: string): Session | undefined {
+    return this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id) as Session | undefined;
+  }
+
+  endSession(id: string, now = Date.now()): void {
+    this.db.prepare("UPDATE sessions SET status = 'ended', ended_at = ? WHERE id = ?").run(now, id);
+  }
+
+  listSessions(project?: string, limit = 50): Session[] {
+    const sql = project
+      ? "SELECT * FROM sessions WHERE project = ? ORDER BY started_at DESC LIMIT ?"
+      : "SELECT * FROM sessions ORDER BY started_at DESC LIMIT ?";
+    const args = project ? [project, limit] : [limit];
+    return this.db.prepare(sql).all(...args) as unknown as Session[];
+  }
+
+  listProjects(): { project: string; sessions: number; observations: number }[] {
+    return this.db
+      .prepare(
+        `SELECT s.project AS project, COUNT(DISTINCT s.id) AS sessions,
+                (SELECT COUNT(*) FROM observations o WHERE o.project = s.project) AS observations
+         FROM sessions s GROUP BY s.project ORDER BY MAX(s.started_at) DESC`,
+      )
+      .all() as unknown as { project: string; sessions: number; observations: number }[];
+  }
+
+  // ---- prompts ------------------------------------------------------------
+
+  addPrompt(sessionId: string, text: string, now = Date.now()): Prompt {
+    const next = this.db
+      .prepare("SELECT COALESCE(MAX(prompt_number), 0) + 1 AS n FROM prompts WHERE session_id = ?")
+      .get(sessionId) as { n: number };
+    const res = this.db
+      .prepare("INSERT INTO prompts (session_id, prompt_number, text, created_at) VALUES (?, ?, ?, ?)")
+      .run(sessionId, next.n, text, now);
+    return { id: Number(res.lastInsertRowid), session_id: sessionId, prompt_number: next.n, text, created_at: now };
+  }
+
+  promptsFor(sessionId: string): Prompt[] {
+    return this.db
+      .prepare("SELECT * FROM prompts WHERE session_id = ? ORDER BY prompt_number")
+      .all(sessionId) as unknown as Prompt[];
+  }
+
+  // ---- raw events (the work queue) ----------------------------------------
+
+  addRawEvent(sessionId: string, toolName: string, input: string, output: string, now = Date.now()): number {
+    const res = this.db
+      .prepare("INSERT INTO raw_events (session_id, tool_name, input, output, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(sessionId, toolName, input, output, now);
+    return Number(res.lastInsertRowid);
+  }
+
+  /** The session with the oldest pending event, or undefined when the queue is empty. */
+  nextPendingSession(): string | undefined {
+    const row = this.db
+      .prepare("SELECT session_id FROM raw_events WHERE status = 'pending' ORDER BY id LIMIT 1")
+      .get() as { session_id: string } | undefined;
+    return row?.session_id;
+  }
+
+  pendingEvents(sessionId: string, limit: number): RawEvent[] {
+    return this.db
+      .prepare("SELECT * FROM raw_events WHERE session_id = ? AND status = 'pending' ORDER BY id LIMIT ?")
+      .all(sessionId, limit) as unknown as RawEvent[];
+  }
+
+  countPending(sessionId?: string): number {
+    const row = (
+      sessionId
+        ? this.db.prepare("SELECT COUNT(*) AS n FROM raw_events WHERE status = 'pending' AND session_id = ?").get(sessionId)
+        : this.db.prepare("SELECT COUNT(*) AS n FROM raw_events WHERE status = 'pending'").get()
+    ) as { n: number };
+    return row.n;
+  }
+
+  markEventsDone(ids: number[]): void {
+    const stmt = this.db.prepare("UPDATE raw_events SET status = 'done', error = NULL WHERE id = ?");
+    for (const id of ids) stmt.run(id);
+  }
+
+  /** Count a failed attempt; after `maxAttempts` the event is parked as failed. */
+  markEventsFailed(ids: number[], error: string, maxAttempts: number): void {
+    const stmt = this.db.prepare(
+      `UPDATE raw_events SET attempts = attempts + 1, error = ?,
+         status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END
+       WHERE id = ?`,
+    );
+    for (const id of ids) stmt.run(error, maxAttempts, id);
+  }
+
+  // ---- observations -------------------------------------------------------
+
+  addObservations(sessionId: string, project: string, drafts: ObservationDraft[], now = Date.now()): number[] {
+    const stmt = this.db.prepare(
+      `INSERT INTO observations (session_id, project, type, title, narrative, facts, concepts, files, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    return drafts.map((d) =>
+      Number(
+        stmt.run(
+          sessionId,
+          project,
+          d.type,
+          d.title,
+          d.narrative,
+          JSON.stringify(d.facts),
+          JSON.stringify(d.concepts),
+          JSON.stringify(d.files),
+          now,
+        ).lastInsertRowid,
+      ),
+    );
+  }
+
+  getObservations(ids: number[]): Observation[] {
+    if (ids.length === 0) return [];
+    const marks = ids.map(() => "?").join(",");
+    return (this.db.prepare(`SELECT * FROM observations WHERE id IN (${marks}) ORDER BY id`).all(...ids) as Row[]).map(
+      toObservation,
+    );
+  }
+
+  recentObservations(project: string | undefined, limit: number): Observation[] {
+    const sql = project
+      ? "SELECT * FROM observations WHERE project = ? ORDER BY created_at DESC, id DESC LIMIT ?"
+      : "SELECT * FROM observations ORDER BY created_at DESC, id DESC LIMIT ?";
+    const args = project ? [project, limit] : [limit];
+    return (this.db.prepare(sql).all(...args) as Row[]).map(toObservation);
+  }
+
+  observationsForSession(sessionId: string): Observation[] {
+    return (
+      this.db.prepare("SELECT * FROM observations WHERE session_id = ? ORDER BY id").all(sessionId) as Row[]
+    ).map(toObservation);
+  }
+
+  /** Observations around one id (same project), oldest first. */
+  timeline(anchorId: number, before: number, after: number): Observation[] {
+    const anchor = this.getObservations([anchorId])[0];
+    if (!anchor) return [];
+    const older = this.db
+      .prepare("SELECT * FROM observations WHERE project = ? AND id < ? ORDER BY id DESC LIMIT ?")
+      .all(anchor.project, anchorId, before) as Row[];
+    const newer = this.db
+      .prepare("SELECT * FROM observations WHERE project = ? AND id > ? ORDER BY id ASC LIMIT ?")
+      .all(anchor.project, anchorId, after) as Row[];
+    return [...older.reverse().map(toObservation), anchor, ...newer.map(toObservation)];
+  }
+
+  /** Full-text search (FTS5, ranked by bm25) or, without a query, the newest. */
+  searchObservations(opts: SearchOptions): Observation[] {
+    const limit = opts.limit ?? 20;
+    const where: string[] = [];
+    const args: SQLInputValue[] = [];
+    if (opts.project) {
+      where.push("o.project = ?");
+      args.push(opts.project);
+    }
+    if (opts.type) {
+      where.push("o.type = ?");
+      args.push(opts.type);
+    }
+    const match = opts.query ? toFtsQuery(opts.query) : "";
+    if (!match) {
+      const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      return (
+        this.db
+          .prepare(`SELECT o.* FROM observations o ${cond} ORDER BY o.created_at DESC, o.id DESC LIMIT ?`)
+          .all(...args, limit) as Row[]
+      ).map(toObservation);
+    }
+    where.unshift("observations_fts MATCH ?");
+    args.unshift(match);
+    const sql = `SELECT o.* FROM observations_fts f JOIN observations o ON o.id = f.rowid
+                 WHERE ${where.join(" AND ")} ORDER BY bm25(observations_fts) LIMIT ?`;
+    return (this.db.prepare(sql).all(...args, limit) as Row[]).map(toObservation);
+  }
+
+  // ---- summaries ----------------------------------------------------------
+
+  addSummary(sessionId: string, project: string, draft: SummaryDraft, now = Date.now()): number {
+    const res = this.db
+      .prepare(
+        `INSERT INTO summaries (session_id, project, request, investigated, learned, completed, next_steps, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        sessionId,
+        project,
+        draft.request,
+        draft.investigated,
+        draft.learned,
+        draft.completed,
+        draft.next_steps,
+        now,
+      );
+    return Number(res.lastInsertRowid);
+  }
+
+  recentSummaries(project: string | undefined, limit: number): Summary[] {
+    const sql = project
+      ? "SELECT * FROM summaries WHERE project = ? ORDER BY created_at DESC, id DESC LIMIT ?"
+      : "SELECT * FROM summaries ORDER BY created_at DESC, id DESC LIMIT ?";
+    const args = project ? [project, limit] : [limit];
+    return this.db.prepare(sql).all(...args) as unknown as Summary[];
+  }
+
+  searchSummaries(query: string, project?: string, limit = 10): Summary[] {
+    const match = toFtsQuery(query);
+    if (!match) return this.recentSummaries(project, limit);
+    const cond = project ? "AND s.project = ?" : "";
+    const args: SQLInputValue[] = project ? [match, project, limit] : [match, limit];
+    return this.db
+      .prepare(
+        `SELECT s.* FROM summaries_fts f JOIN summaries s ON s.id = f.rowid
+         WHERE summaries_fts MATCH ? ${cond} ORDER BY bm25(summaries_fts) LIMIT ?`,
+      )
+      .all(...args) as unknown as Summary[];
+  }
+
+  stats(): Record<string, number> {
+    const count = (sql: string) => (this.db.prepare(sql).get() as { n: number }).n;
+    return {
+      sessions: count("SELECT COUNT(*) AS n FROM sessions"),
+      prompts: count("SELECT COUNT(*) AS n FROM prompts"),
+      observations: count("SELECT COUNT(*) AS n FROM observations"),
+      summaries: count("SELECT COUNT(*) AS n FROM summaries"),
+      pending: count("SELECT COUNT(*) AS n FROM raw_events WHERE status = 'pending'"),
+      failed: count("SELECT COUNT(*) AS n FROM raw_events WHERE status = 'failed'"),
+    };
+  }
+}
+
+function parseList(value: unknown): string[] {
+  try {
+    const parsed: unknown = JSON.parse(String(value ?? "[]"));
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toObservation(row: Row): Observation {
+  return {
+    id: Number(row.id),
+    session_id: String(row.session_id),
+    project: String(row.project),
+    type: String(row.type) as ObservationType,
+    title: String(row.title),
+    narrative: String(row.narrative),
+    facts: parseList(row.facts),
+    concepts: parseList(row.concepts),
+    files: parseList(row.files),
+    created_at: Number(row.created_at),
+  };
+}
+
+/**
+ * Turn free text into a safe FTS5 query: each word becomes a quoted prefix
+ * term, joined with OR, so user input can never be an FTS syntax error.
+ */
+export function toFtsQuery(text: string): string {
+  const words = text
+    .split(/[^\p{L}\p{N}_]+/u)
+    .map((w) => w.trim())
+    .filter((w) => w.length > 0);
+  return words.map((w) => `"${w.replaceAll('"', "")}"*`).join(" OR ");
+}

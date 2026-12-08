@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recall-mem</title>
+<style>
+  :root{--bg:#f7f7f5;--card:#fff;--ink:#1d1d1f;--muted:#666;--line:#e4e4e0;--accent:#4f46e5;--soft:#eef0ff}
+  @media (prefers-color-scheme: dark){:root{--bg:#121214;--card:#1c1c20;--ink:#ececef;--muted:#a1a1aa;--line:#2c2c33;--accent:#8b8cff;--soft:#25254a}}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+  header{display:flex;gap:16px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  header h1{font-size:18px;margin:0} header h1 span{color:var(--accent)}
+  .stats{display:flex;gap:14px;color:var(--muted);font-size:13px;margin-left:auto}
+  .stats b{color:var(--ink)}
+  .bar{display:flex;gap:8px;padding:12px 20px;flex-wrap:wrap}
+  input,select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit}
+  input{flex:1;min-width:200px}
+  .layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;padding:0 20px 40px}
+  @media (max-width:800px){.layout{grid-template-columns:1fr}}
+  h2{font-size:14px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:12px 0 8px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:8px}
+  .card h3{margin:0 0 4px;font-size:15px}
+  .meta{color:var(--muted);font-size:12px}
+  .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;background:var(--soft);color:var(--accent);margin-right:4px}
+  details summary{cursor:pointer}
+  ul{margin:6px 0;padding-left:18px}
+  .empty{color:var(--muted);padding:20px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <h1>🧠 <span>recall-mem</span></h1>
+  <div class="stats" id="stats"></div>
+</header>
+<div class="bar">
+  <input id="q" type="search" placeholder="Search observations…">
+  <select id="project"><option value="">All projects</option></select>
+  <select id="type">
+    <option value="">All types</option>
+    <option>decision</option><option>bugfix</option><option>feature</option>
+    <option>refactor</option><option>discovery</option><option>change</option>
+  </select>
+</div>
+<div class="layout">
+  <section><h2>Observations</h2><div id="obs"></div></section>
+  <section><h2>Session summaries</h2><div id="sums"></div></section>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const when = (ms) => new Date(ms).toLocaleString();
+const api = async (path) => (await fetch(path)).json();
+
+async function loadStats() {
+  const s = await api("/api/stats");
+  $("stats").innerHTML = Object.entries(s).map(([k, v]) => `<span>${esc(k)} <b>${v}</b></span>`).join("");
+}
+async function loadProjects() {
+  const ps = await api("/api/projects");
+  $("project").innerHTML = '<option value="">All projects</option>' +
+    ps.map((p) => `<option value="${esc(p.project)}">${esc(p.project)} (${p.observations})</option>`).join("");
+}
+async function loadObservations() {
+  const p = new URLSearchParams();
+  if ($("q").value) p.set("q", $("q").value);
+  if ($("project").value) p.set("project", $("project").value);
+  if ($("type").value) p.set("type", $("type").value);
+  const list = await api(`/api/observations?${p}`);
+  $("obs").innerHTML = list.length ? list.map((o) => `
+    <div class="card"><details>
+      <summary><h3 style="display:inline">#${o.id} ${esc(o.title)}</h3></summary>
+      <p>${esc(o.narrative)}</p>
+      ${o.facts.length ? `<ul>${o.facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
+      ${o.files.length ? `<div class="meta">Files: ${o.files.map(esc).join(", ")}</div>` : ""}
+    </details>
+    <div class="meta"><span class="tag">${esc(o.type)}</span>${o.concepts.map((c) => `<span class="tag">${esc(c)}</span>`).join("")}
+      ${esc(o.project)} · ${when(o.created_at)}</div></div>`).join("")
+    : '<div class="empty">Nothing yet.</div>';
+}
+async function loadSummaries() {
+  const p = new URLSearchParams();
+  if ($("q").value) p.set("q", $("q").value);
+  if ($("project").value) p.set("project", $("project").value);
+  const list = await api(`/api/summaries?${p}`);
+  $("sums").innerHTML = list.length ? list.map((s) => `
+    <div class="card"><h3>${esc(s.request)}</h3>
+      <div class="meta">${esc(s.project)} · ${when(s.created_at)}</div>
+      <ul><li><b>Done:</b> ${esc(s.completed)}</li><li><b>Learned:</b> ${esc(s.learned)}</li>
+      ${s.next_steps ? `<li><b>Next:</b> ${esc(s.next_steps)}</li>` : ""}</ul></div>`).join("")
+    : '<div class="empty">No summaries yet.</div>';
+}
+let t;
+const refresh = () => { clearTimeout(t); t = setTimeout(() => { loadObservations(); loadSummaries(); }, 200); };
+$("q").addEventListener("input", refresh);
+$("project").addEventListener("change", refresh);
+$("type").addEventListener("change", refresh);
+loadStats(); loadProjects(); refresh();
+setInterval(loadStats, 10000);
+</script>
+</body>
+</html>

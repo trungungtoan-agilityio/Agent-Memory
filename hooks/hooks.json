@@ -1,0 +1,33 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-start", "timeout": 15 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook prompt", "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook tool", "timeout": 10 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-end", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}
