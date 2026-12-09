@@ -38,6 +38,12 @@ node dist/cli.js info ReceiptService
 
 Indexes live in `~/.recall-mem/code/`, one per working tree.
 
+### Impact and checks before editing
+
+- MCP `impact`: before changing a function, class, component or file, everything that can break: direct and indirect callers, importers, UI that renders it, routes it handles, the other side of the events it emits or listens to, and the tests to run. CLI: `recall-mem impact <name|path>`.
+- MCP `similar_code`: before writing something new, existing definitions with nearly the same name words.
+- A **PreToolUse** hook on Edit/MultiEdit/Write checks each edit: it warns when the changed symbol is used from `guard.impactFiles` (default 3) or more other files, handles a route, or emits/listens to events others use, and when a new definition looks like existing code. `guard.mode`: `warn` (default, tells Claude), `block-once` (refuses the first time so Claude looks, lets the same edit through after), or `off`.
+
 ### Features and the glossary (Vietnamese / product words)
 
 Files are grouped into **features** from their folders and file names (`src/receipts/*`, `ReceiptForm.tsx`, `useReceipt.ts` → *receipt*). `recall-mem map --label` asks Claude to name each feature and give the words the team uses for it (`aliasLanguage`, default Vietnamese), and to propose **glossary** entries such as `phiếu thu: receipt`.
@@ -92,7 +98,9 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
   "maxToolChars": 6000,
   "skipTools": ["TodoWrite", "ListMcpResourcesTool", "mcp__recall-mem__*"],
   "context": { "summaries": 5, "observations": 30, "tokenBudget": 4000 },
-  "maxAttempts": 3
+  "maxAttempts": 3,
+  "guard": { "mode": "warn", "impactFiles": 3 },
+  "codeMap": { "aliasLanguage": "Vietnamese", "contextTokens": 1200 }
 }
 ```
 

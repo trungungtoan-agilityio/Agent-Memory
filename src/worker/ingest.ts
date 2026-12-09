@@ -4,6 +4,7 @@ import { isSkippedTool, type Settings } from "../config.js";
 import type { Store } from "../db/store.js";
 import { cleanValue, isFullyPrivate, stripPrivate } from "../privacy.js";
 import { projectFor } from "../project.js";
+import { checkEdit } from "../code/guard.js";
 import type { CodeService } from "../code/service.js";
 import type { Processor } from "./processor.js";
 
@@ -23,17 +24,30 @@ export const ToolPayload = Base.extend({
   tool_response: z.unknown().optional(),
 });
 export const SessionEndPayload = Base;
+export const PreToolPayload = Base.extend({ tool_name: z.string(), tool_input: z.record(z.string(), z.unknown()).default({}) });
+
+/** What a PreToolUse hook prints: Claude Code's hookSpecificOutput. */
+export interface PreToolOutput {
+  hookSpecificOutput: {
+    hookEventName: "PreToolUse";
+    permissionDecision: "allow" | "deny";
+    permissionDecisionReason: string;
+    additionalContext?: string;
+  };
+}
 
 export interface Ingest {
   sessionStart(body: unknown): { context: string };
   prompt(body: unknown): { stored: boolean };
   tool(body: unknown): { queued: boolean };
   sessionEnd(body: unknown): { ok: true };
+  preTool(body: unknown): { output: PreToolOutput | null };
 }
 
 /** What the worker does with each hook event. Pure enough to test without HTTP. */
 export function createIngest(store: Store, processor: Processor, settings: Settings, codeFor?: CodeProvider): Ingest {
   const session = (id: string, cwd: string) => store.upsertSession(id, projectFor(cwd), cwd);
+  const warnedBySession = new Map<string, Set<string>>();
 
   return {
     sessionStart(body) {
@@ -64,6 +78,27 @@ export function createIngest(store: Store, processor: Processor, settings: Setti
       // Process in batches: start once a batch is full; session end flushes the rest.
       if (store.countPending(p.session_id) >= settings.batchSize) void processor.kick();
       return { queued: true };
+    },
+
+    preTool(body) {
+      const p = PreToolPayload.parse(body);
+      if (!/^(Edit|MultiEdit|Write)$/.test(p.tool_name)) return { output: null };
+      const code = codeFor?.(p.cwd);
+      if (!code || !code.isIndexed()) return { output: null };
+      let warned = warnedBySession.get(p.session_id);
+      if (!warned) warnedBySession.set(p.session_id, (warned = new Set()));
+      const d = checkEdit(code, p.tool_name, p.tool_input, p.cwd, settings.guard, warned);
+      if (!d) return { output: null };
+      return {
+        output: {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: d.decision,
+            permissionDecisionReason: d.message,
+            ...(d.decision === "allow" ? { additionalContext: d.message } : {}),
+          },
+        },
+      };
     },
 
     sessionEnd(body) {

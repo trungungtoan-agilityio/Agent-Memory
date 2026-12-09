@@ -60,6 +60,7 @@ export function createWorker(store: Store, processor: Processor, settings: Setti
     "POST /events/prompt": async (_u, req) => ingest.prompt(await readJson(req)),
     "POST /events/tool": async (_u, req) => ingest.tool(await readJson(req)),
     "POST /events/session-end": async (_u, req) => ingest.sessionEnd(await readJson(req)),
+    "POST /events/pre-tool": async (_u, req) => ingest.preTool(await readJson(req)),
     "POST /api/process": () => {
       void processor.kick();
       return { started: true };

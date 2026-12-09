@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoRoot } from "./code/indexer.js";
+import { formatImpact, impactOf, resolveTargets } from "./code/impact.js";
 import { ClaudeLabeler } from "./code/labeler.js";
 import { CodeService, formatFeatures, formatHits, formatInfo } from "./code/service.js";
 import { ClaudeCompressor } from "./compress/compressor.js";
@@ -26,6 +27,7 @@ Usage:
   recall-mem index [path]           index the code of a working tree (only changed files)
   recall-mem where <words…>         find where code lives in the current working tree
   recall-mem info <name>            a symbol: definition, members, uses, used by
+  recall-mem impact <name|path>     what a change to this can break, and tests to run
   recall-mem map [--label] [--all]  list features; --label names them with Claude (+ glossary)
   recall-mem feature <words…>       the feature these words are about (Vietnamese works)
   recall-mem glossary [term = code words, …]   list or add glossary entries
@@ -147,6 +149,12 @@ async function main(argv: string[]): Promise<void> {
       const code = new CodeService(process.cwd());
       await code.refresh();
       console.log(formatInfo(code.info(rest.join(" "))));
+      return code.close();
+    }
+    case "impact": {
+      const code = new CodeService(process.cwd());
+      await code.refresh();
+      console.log(formatImpact(impactOf(code.index, resolveTargets(code.index, rest.join(" ")))));
       return code.close();
     }
     case "map": {

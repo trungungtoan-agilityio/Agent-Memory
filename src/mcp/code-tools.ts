@@ -1,6 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SymbolKind } from "../code/extract.js";
+import { similarTo } from "../code/guard.js";
+import { formatImpact, impactOf, resolveTargets } from "../code/impact.js";
 import { formatFeatures, formatHits, formatInfo, type CodeService } from "../code/service.js";
 
 const KINDS = ["function", "class", "method", "interface", "type", "enum", "variable", "component", "route", "test", "file"] as const;
@@ -94,6 +96,39 @@ export function registerCodeTools(server: McpServer, getCode: () => CodeService)
       const list = term ? code.glossary.matches(term) : code.glossary.all();
       const body = list.length ? list.map((e) => `${e.term}: ${e.code.join(", ")}`).join("\n") : "No entries.";
       return text(add?.length ? `Added or extended ${added}.\n${body}` : body);
+    },
+  );
+
+  server.registerTool(
+    "impact",
+    {
+      description:
+        "Before changing a function, class, component or file: everything that can break. Direct and indirect callers, importers, " +
+        "UI that renders it, routes it handles, listeners/emitters of the events it uses, and the tests to run.",
+      inputSchema: {
+        target: z.string().min(1).describe("Symbol name (createReceipt, ReceiptService.pay) or a repository-relative file path"),
+        depth: z.number().int().min(1).max(4).optional().describe("How many levels of callers to follow (default 2)"),
+      },
+    },
+    async ({ target, depth }) => {
+      const code = getCode();
+      await code.ensureFresh();
+      return text(formatImpact(impactOf(code.index, resolveTargets(code.index, target), depth ?? 2)));
+    },
+  );
+
+  server.registerTool(
+    "similar_code",
+    {
+      description:
+        "Before writing a new function, class or component: existing definitions with nearly the same name words. Reuse or extend them instead of duplicating.",
+      inputSchema: { name: z.string().min(1).describe("The name you are about to create, e.g. createReceiptPdf") },
+    },
+    async ({ name }) => {
+      const code = getCode();
+      await code.ensureFresh();
+      const hits = similarTo(code, name, undefined, 10);
+      return text(hits.length ? formatHits(hits) : "Nothing similar found.");
     },
   );
 }

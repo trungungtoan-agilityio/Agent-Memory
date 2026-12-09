@@ -9,6 +9,7 @@ export const HOOK_EVENTS = {
   prompt: "/events/prompt",
   tool: "/events/tool",
   "session-end": "/events/session-end",
+  "pre-tool": "/events/pre-tool",
 } as const;
 export type HookEvent = keyof typeof HOOK_EVENTS;
 
@@ -77,6 +78,11 @@ export async function runHook(event: HookEvent): Promise<void> {
     const res = await post(`${workerUrl(settings)}${HOOK_EVENTS[event]}`, body, event === "session-start" ? 5000 : 2000);
     if (!res.ok) {
       process.stderr.write(`recall-mem: worker answered ${res.status}: ${await res.text()}\n`);
+      return;
+    }
+    if (event === "pre-tool") {
+      const { output } = (await res.json()) as { output: unknown };
+      if (output) process.stdout.write(JSON.stringify(output));
       return;
     }
     if (event === "session-start") {
