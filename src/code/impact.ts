@@ -73,7 +73,13 @@ export function impactOf(index: CodeIndex, targets: (SymbolRow & { path: string 
   let truncated = false;
   let frontier = [...targetIds];
   // members of a class are part of it: their users count too
-  for (const id of [...frontier]) for (const c of childIds.all(id) as { id: number }[]) if (!seen.has(c.id)) (seen.add(c.id), frontier.push(c.id));
+  for (const id of [...frontier]) {
+    for (const c of childIds.all(id) as { id: number }[]) {
+      if (seen.has(c.id)) continue;
+      seen.add(c.id);
+      frontier.push(c.id);
+    }
+  }
 
   const inside = new Set(seen); // the targets and their members: their uses of each other are not impact
   for (let depth = 1; depth <= maxDepth && frontier.length; depth++) {
