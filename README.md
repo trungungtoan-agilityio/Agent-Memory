@@ -20,6 +20,24 @@ Claude Code ──hooks──▶ worker (127.0.0.1) ──▶ SQLite + FTS5 ◀�
 
 Claude can look further back on its own with the MCP tools `search`, `timeline`, `get_observations` and `recent_sessions`.
 
+## Code map (index)
+
+recall-mem also keeps an index of the code itself, so Claude can find existing code instead of grepping file by file (and rewriting what already exists).
+
+- Parses TypeScript, TSX and JavaScript with tree-sitter (WASM, no native build).
+- Records functions, classes, methods, components, types, routes (Express-style and Nest decorators), event emit/listen by name, tests, imports, calls, `new` and JSX renders.
+- Links imports to files (relative paths, `tsconfig` path aliases) and calls to definitions.
+- Incremental: only files whose content changed are parsed again.
+- MCP tools: `where_is` (find code by words; camelCase is split, Vietnamese accents are ignored) and `symbol_info` (definition, members, what it uses, who uses it).
+
+```bash
+node dist/cli.js index              # index the current working tree
+node dist/cli.js where receipt pay  # find code
+node dist/cli.js info ReceiptService
+```
+
+Indexes live in `~/.recall-mem/code/`, one per working tree.
+
 ## Requirements
 
 - Node.js **22.13+** (uses the built-in `node:sqlite`; no native modules)
