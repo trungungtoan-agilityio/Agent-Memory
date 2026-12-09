@@ -5,7 +5,7 @@ import { ZodError } from "zod";
 import type { Settings } from "../config.js";
 import type { Store } from "../db/store.js";
 import { OBSERVATION_TYPES, type ObservationType } from "../types.js";
-import { createIngest } from "./ingest.js";
+import { createIngest, type CodeProvider } from "./ingest.js";
 import type { Processor } from "./processor.js";
 
 const VIEWER = fileURLToPath(new URL("../../viewer/index.html", import.meta.url));
@@ -51,8 +51,8 @@ function intParam(v: string | null, fallback: number, max = 500): number {
  * The local worker: receives hook events, queues them for compression, and
  * serves the JSON API and the viewer. Listens on 127.0.0.1 only.
  */
-export function createWorker(store: Store, processor: Processor, settings: Settings): Server {
-  const ingest = createIngest(store, processor, settings);
+export function createWorker(store: Store, processor: Processor, settings: Settings, codeFor?: CodeProvider): Server {
+  const ingest = createIngest(store, processor, settings, codeFor);
 
   const routes: Record<string, (url: URL, req: IncomingMessage) => Promise<unknown> | unknown> = {
     "GET /health": () => ({ ok: true, pid: process.pid }),

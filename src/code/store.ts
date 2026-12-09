@@ -270,13 +270,18 @@ export class CodeIndex {
       )
       .all(match, ...(opts.kinds ?? []), limit * 8) as unknown as (SymbolHit & { rank: number; terms: string; pterms: string })[];
 
-    const groups = [words, ...(opts.expansions ?? []).map((e) => queryWords(e))].filter((g) => g.length);
+    const expansionGroups = (opts.expansions ?? []).map((e) => queryWords(e)).filter((g) => g.length);
     const has = (hay: string, w: string) => hay.split(" ").some((t) => t.startsWith(w));
+    const unionWords = [...new Set(expansionGroups.flat())];
+    const cover = (hay: string, g: string[]) => (g.length ? g.filter((w) => has(hay, w)).length / g.length : 0);
     const scored = rows.map((r) => {
       const hay = `${r.terms} ${r.pterms}`;
-      // best coverage of any one phrase (the query or one glossary expansion)
-      const coverage = Math.max(...groups.map((g) => g.filter((w) => has(hay, w)).length / g.length));
-      const nameHit = groups.some((g) => g.every((w) => has(r.terms, w))) ? 1 : 0;
+      // The query's own words count most. Expansions count a little less: covering all
+      // of them together ("tạo"→create + "phiếu thu"→receipt) beats covering one.
+      const single = Math.max(0, ...expansionGroups.map((g) => cover(hay, g)));
+      const coverage = Math.max(cover(hay, words), 0.8 * Math.max(cover(hay, unionWords), 0.75 * single));
+      const nameHit =
+        words.length && words.every((w) => has(r.terms, w)) ? 1 : 0.6 * cover(r.terms, unionWords);
       const kindBoost = r.kind === "file" ? 0.1 : r.kind === "class" || r.kind === "component" || r.kind === "route" ? 0.4 : 0.2;
       const score = coverage * 3 + nameHit * 2 + (r.exported ? 0.5 : 0) + kindBoost - r.rank * 0.05;
       return { ...r, score };

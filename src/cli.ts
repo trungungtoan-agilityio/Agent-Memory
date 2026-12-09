@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CodeService, formatHits, formatInfo } from "./code/service.js";
+import { repoRoot } from "./code/indexer.js";
+import { ClaudeLabeler } from "./code/labeler.js";
+import { CodeService, formatFeatures, formatHits, formatInfo } from "./code/service.js";
 import { ClaudeCompressor } from "./compress/compressor.js";
 import { dbPath, ensureHome, loadSettings, workerUrl } from "./config.js";
 import { buildContext } from "./context/builder.js";
@@ -24,6 +26,9 @@ Usage:
   recall-mem index [path]           index the code of a working tree (only changed files)
   recall-mem where <words…>         find where code lives in the current working tree
   recall-mem info <name>            a symbol: definition, members, uses, used by
+  recall-mem map [--label] [--all]  list features; --label names them with Claude (+ glossary)
+  recall-mem feature <words…>       the feature these words are about (Vietnamese works)
+  recall-mem glossary [term = code words, …]   list or add glossary entries
 `;
 
 const logger: Logger = {
@@ -41,7 +46,21 @@ async function runWorker(): Promise<void> {
   const home = ensureHome();
   const store = openStore();
   const processor = new Processor(store, new ClaudeCompressor(settings), settings, logger);
-  const server = createWorker(store, processor, settings);
+  const codes = new Map<string, CodeService>();
+  const codeFor = (cwd: string): CodeService | null => {
+    try {
+      const root = repoRoot(cwd);
+      let code = codes.get(root);
+      if (!code) codes.set(root, (code = new CodeService(root)));
+      // keep the index fresh in the background; the map given now is the last one built
+      void code.ensureFresh().catch((err: Error) => logger.error(`index ${root}: ${err.message}`));
+      return code;
+    } catch (err) {
+      logger.error(`code map for ${cwd}: ${(err as Error).message}`);
+      return null;
+    }
+  };
+  const server = createWorker(store, processor, settings, codeFor);
   const pidFile = join(home, "worker.pid");
 
   server.on("error", (err: NodeJS.ErrnoException) => {
@@ -128,6 +147,35 @@ async function main(argv: string[]): Promise<void> {
       const code = new CodeService(process.cwd());
       await code.refresh();
       console.log(formatInfo(code.info(rest.join(" "))));
+      return code.close();
+    }
+    case "map": {
+      const code = new CodeService(process.cwd());
+      await code.refresh();
+      if (rest.includes("--label")) {
+        const settings = loadSettings();
+        const labeler = new ClaudeLabeler({ ...settings, aliasLanguage: settings.codeMap.aliasLanguage });
+        const r = await code.labelFeatures(labeler, { all: rest.includes("--all") });
+        console.error(`labeled ${r.labeled} features, glossary +${r.glossaryAdded} (${code.glossary.file})`);
+      }
+      console.log(code.featureMap(100_000));
+      return code.close();
+    }
+    case "feature": {
+      const code = new CodeService(process.cwd());
+      await code.refresh();
+      console.log(formatFeatures(code.findFeature(rest.join(" "))));
+      return code.close();
+    }
+    case "glossary": {
+      const code = new CodeService(process.cwd());
+      const arg = rest.join(" ");
+      if (arg.includes("=")) {
+        const [term, words] = arg.split("=", 2) as [string, string];
+        code.glossary.add([{ term: term.trim(), code: words.split(",").map((w) => w.trim()).filter(Boolean) }]);
+      }
+      console.log(code.glossary.all().map((e) => `${e.term}: ${e.code.join(", ")}`).join("\n") || "(empty)");
+      console.error(`file: ${code.glossary.file}`);
       return code.close();
     }
     default:
