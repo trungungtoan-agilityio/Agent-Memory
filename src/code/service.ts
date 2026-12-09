@@ -149,6 +149,21 @@ export class CodeService {
     ).map((r) => ({ ...r, aliases: parseList(r.aliases) }));
   }
 
+  /** The feature most of these repository-relative files belong to. */
+  featureOf(files: string[]): string | null {
+    if (!files.length) return null;
+    const count = new Map<string, number>();
+    const q = this.index.db.prepare(
+      "SELECT f.key FROM feature_files ff JOIN features f ON f.id = ff.feature_id JOIN files fi ON fi.id = ff.file_id WHERE fi.path = ?",
+    );
+    for (const p of files) {
+      const rel = p.startsWith(this.root + "/") ? p.slice(this.root.length + 1) : p.replace(/^\.\//, "");
+      const row = q.get(rel) as { key: string } | undefined;
+      if (row) count.set(row.key, (count.get(row.key) ?? 0) + 1);
+    }
+    return [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  }
+
   /** What a feature is made of: files, entry points, tests, events. */
   featureDetail(featureId: number, limit = 15): FeatureDetail | undefined {
     const f = this.features().find((x) => x.id === featureId);

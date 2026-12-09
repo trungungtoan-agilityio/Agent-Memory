@@ -48,3 +48,32 @@ export function gitTopLevel(cwd: string): string | null {
     return null;
   }
 }
+
+/** The commit checked out, or null. */
+export function headCommit(root: string): string | null {
+  return git(root, ["rev-parse", "HEAD"])?.trim() || null;
+}
+
+/**
+ * A stable id for a repository across machines and worktrees: the origin URL
+ * without credentials or ".git" (so a team shares it), else the local repo key.
+ */
+export function repoId(root: string): string {
+  const url = git(root, ["remote", "get-url", "origin"])?.trim();
+  if (url) {
+    return url
+      .replace(/^(https?:\/\/)[^@/]+@/, "$1")
+      .replace(/^git@([^:]+):/, "https://$1/")
+      .replace(/\.git$/, "")
+      .toLowerCase();
+  }
+  return repoKey(root);
+}
+
+/** The default branch (from origin/HEAD), else main or master when present. */
+export function defaultBranch(root: string): string | null {
+  const ref = git(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])?.trim();
+  if (ref) return ref.replace(/^refs\/remotes\//, "");
+  for (const b of ["main", "master"]) if (git(root, ["rev-parse", "--verify", "--quiet", b])) return b;
+  return null;
+}

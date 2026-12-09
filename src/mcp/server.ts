@@ -2,7 +2,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { claudePid } from "../claude-pid.js";
-import { repoKey, repoRoot } from "../code/git.js";
+import { gitTopLevel, repoId, repoKey, repoRoot } from "../code/git.js";
+import { formatItems, History, ITEM_KINDS } from "../history/history.js";
 import type { CodeService } from "../code/service.js";
 import type { Store, WorkTouch } from "../db/store.js";
 import { registerCodeTools, type CodeToolCaller } from "./code-tools.js";
@@ -140,6 +141,31 @@ export function createMcpServer(store: Store, defaultCwd = process.cwd(), opts: 
     };
     registerCodeTools(server, opts.callCode ?? local);
   }
+
+  // ---- history: features, decisions, bugs --------------------------------------
+  const history = new History(store.db);
+  server.registerTool(
+    "history",
+    {
+      description:
+        "The history of this repository: features (in progress → in review → merged), decisions (what was chosen, why, what was rejected) and bugs (symptom, cause, fix, test), each with its steps, branches and commits. " +
+        "Check it before redesigning something or fixing a bug that may have been fixed before.",
+      inputSchema: {
+        kind: z.enum(ITEM_KINDS).optional(),
+        status: z.string().optional().describe("e.g. merged, in_progress, open, fixed, accepted"),
+        feature: z.string().optional().describe("Code-map feature key (see feature_map / find_feature)"),
+        query: z.string().optional().describe("Words to look for"),
+        steps: z.boolean().optional().describe("Include each item's steps"),
+        limit: z.number().int().min(1).max(100).optional(),
+      },
+    },
+    ({ kind, status, feature, query, steps, limit }) => {
+      const root = gitTopLevel(defaultCwd);
+      if (!root) return text("Not inside a git working tree.");
+      const items = history.list({ repoId: repoId(root), kind, status, feature, query, limit: limit ?? 20 });
+      return text(formatItems(items, history, steps ?? false));
+    },
+  );
 
   // ---- parallel work: who is working where, and claims ----------------------
   const place = () => {

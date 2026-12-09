@@ -11,6 +11,7 @@ export const HOOK_EVENTS = {
   tool: "/events/tool",
   "session-end": "/events/session-end",
   "pre-tool": "/events/pre-tool",
+  stop: "/events/stop",
 } as const;
 export type HookEvent = keyof typeof HOOK_EVENTS;
 

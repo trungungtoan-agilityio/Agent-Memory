@@ -3,11 +3,27 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import type { Settings } from "../config.js";
 import { OBSERVATION_TYPES, type Observation, type ObservationDraft, type Prompt, type RawEvent, type SummaryDraft } from "../types.js";
+import type { Item, ItemDraft } from "../history/history.js";
 import { OBSERVE_SYSTEM, SUMMARY_SYSTEM, renderObserveInput, renderSummaryInput } from "./prompts.js";
 
-/** Turns raw events into observations, and a session into a summary. */
+/** A step on an existing feature, decision or bug. */
+export interface ItemUpdate {
+  id: number;
+  status: string;
+  note: string;
+}
+
+/** What one batch of events turns into. */
+export interface ObserveResult {
+  observations: ObservationDraft[];
+  /** New features, decisions and bugs (feature = code-map key, filled in by the worker). */
+  items: Omit<ItemDraft, "feature">[];
+  updates: ItemUpdate[];
+}
+
+/** Turns raw events into observations and history, and a session into a summary. */
 export interface Compressor {
-  observe(prompts: Prompt[], events: RawEvent[]): Promise<ObservationDraft[]>;
+  observe(prompts: Prompt[], events: RawEvent[], openItems?: Item[]): Promise<ObserveResult>;
   summarize(prompts: Prompt[], observations: Observation[]): Promise<SummaryDraft | null>;
 }
 
@@ -20,7 +36,31 @@ export const ObservationSchema = z.object({
   files: z.array(z.string()),
 });
 
-export const ObserveResultSchema = z.object({ observations: z.array(ObservationSchema) });
+const DetailsSchema = z.object({
+  context: z.string(),
+  decision: z.string(),
+  reasons: z.string(),
+  alternatives: z.string(),
+  symptom: z.string(),
+  cause: z.string(),
+  fix: z.string(),
+  test: z.string(),
+});
+
+export const ObserveResultSchema = z.object({
+  observations: z.array(ObservationSchema),
+  items: z.array(
+    z.object({
+      kind: z.enum(["feature", "decision", "bug"]),
+      title: z.string(),
+      status: z.string(),
+      summary: z.string(),
+      details: DetailsSchema,
+      files: z.array(z.string()),
+    }),
+  ),
+  updates: z.array(z.object({ id: z.number().int(), status: z.string(), note: z.string() })),
+});
 
 export const SummarySchema = z.object({
   request: z.string(),
@@ -48,10 +88,16 @@ export class ClaudeCompressor implements Compressor {
     this.client = client ?? new Anthropic();
   }
 
-  async observe(prompts: Prompt[], events: RawEvent[]): Promise<ObservationDraft[]> {
-    if (events.length === 0) return [];
-    const result = await this.ask(OBSERVE_SYSTEM, renderObserveInput(prompts, events), ObserveResultSchema);
-    return result.observations.map(clip);
+  async observe(prompts: Prompt[], events: RawEvent[], openItems: Item[] = []): Promise<ObserveResult> {
+    if (events.length === 0) return { observations: [], items: [], updates: [] };
+    const result = await this.ask(OBSERVE_SYSTEM, renderObserveInput(prompts, events, openItems), ObserveResultSchema);
+    const known = new Set(openItems.map((i) => i.id));
+    const trim = (d: Record<string, string>) => Object.fromEntries(Object.entries(d).filter(([, v]) => v.trim()));
+    return {
+      observations: result.observations.map(clip),
+      items: result.items.filter((i) => i.title.trim()).map((i) => ({ ...i, details: trim(i.details) })),
+      updates: result.updates.filter((u) => known.has(u.id)),
+    };
   }
 
   async summarize(prompts: Prompt[], observations: Observation[]): Promise<SummaryDraft | null> {

@@ -16,9 +16,27 @@ Claude Code ──hooks──▶ worker (127.0.0.1) ──▶ SQLite + FTS5 ◀�
 | **UserPromptSubmit** | The prompt is stored (without `<private>…</private>` parts). |
 | **PostToolUse** | The tool call (input and output, cleaned and cut to size) is queued. |
 | *Background* | The worker sends queued calls to Claude in batches and stores the observations it writes. |
+| **Stop** | Claude's new messages are read from the transcript; the queue is compressed. |
 | **SessionEnd** | Remaining calls are processed and a session summary is written. |
 
 Claude can look further back on its own with the MCP tools `search`, `timeline`, `get_observations` and `recent_sessions`.
+
+## History: features, decisions, bugs
+
+Besides observations, the compressor keeps **items** for each repository (identified by its origin URL, so a team can share them later):
+
+| Kind | Statuses | Details kept |
+|---|---|---|
+| feature | in_progress → in_review → merged / abandoned | context, files, branch, commits |
+| decision | accepted → superseded | context, decision, why, alternatives rejected |
+| bug | open → fixing → fixed / wontfix | symptom, cause, fix, test |
+
+- Each item has **steps** (status changes and notes with session, branch and commit), and the **code-map feature** its files belong to.
+- Claude's own words are read from the session transcript at every **Stop** (end of a turn), so reasons and decisions discussed in chat are kept, not only tool calls.
+- Observations carry the **branch and commit** they were made on.
+- **Git sync** (at session start, or `recall-mem sync`): new commits of the default branch are stored; a merge or squash commit that names a branch marks that branch's features *merged* and its bugs *fixed*.
+- MCP `history` (filter by kind, status, feature, words); `find_feature` also shows the history of the features it finds.
+- `recall-mem export [dir]` writes FEATURES.md, DECISIONS.md and BUGS.md (default `.agentmem/history/`) to commit for the team.
 
 ## Code map (index)
 

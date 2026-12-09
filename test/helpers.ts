@@ -1,7 +1,8 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Compressor } from "../src/compress/compressor.js";
+import type { Compressor, ObserveResult } from "../src/compress/compressor.js";
+import type { Item } from "../src/history/history.js";
 import { SettingsSchema, type Settings } from "../src/config.js";
 import { Store } from "../src/db/store.js";
 import type { Observation, ObservationDraft, Prompt, RawEvent, SummaryDraft } from "../src/types.js";
@@ -31,13 +32,17 @@ export class FakeCompressor implements Compressor {
   observed: RawEvent[][] = [];
   summarized: { prompts: Prompt[]; observations: Observation[] }[] = [];
   failWith: Error | null = null;
+  openSeen: Item[][] = [];
+  /** Extra history to return from the next observe calls. */
+  extra: Pick<ObserveResult, "items" | "updates"> = { items: [], updates: [] };
 
   constructor(private readonly perEvent: (e: RawEvent) => ObservationDraft[] = (e) => [draft({ title: `Used ${e.tool_name}` })]) {}
 
-  async observe(_prompts: Prompt[], events: RawEvent[]): Promise<ObservationDraft[]> {
+  async observe(_prompts: Prompt[], events: RawEvent[], openItems: Item[] = []): Promise<ObserveResult> {
     if (this.failWith) throw this.failWith;
     this.observed.push(events);
-    return events.flatMap(this.perEvent);
+    this.openSeen.push(openItems);
+    return { observations: events.flatMap(this.perEvent), ...this.extra };
   }
 
   async summarize(prompts: Prompt[], observations: Observation[]): Promise<SummaryDraft | null> {

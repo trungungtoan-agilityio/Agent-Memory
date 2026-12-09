@@ -5,8 +5,8 @@ import { ZodError } from "zod";
 import type { Settings } from "../config.js";
 import type { Store } from "../db/store.js";
 import { OBSERVATION_TYPES, type ObservationType } from "../types.js";
-import { runCodeTool } from "../code/tools.js";
-import { createIngest, type CodeProvider } from "./ingest.js";
+import { runCodeTool, type ToolExtras } from "../code/tools.js";
+import { createIngest, type CodeProvider, type IngestExtras } from "./ingest.js";
 import type { Processor } from "./processor.js";
 
 const VIEWER = fileURLToPath(new URL("../../viewer/index.html", import.meta.url));
@@ -52,8 +52,14 @@ function intParam(v: string | null, fallback: number, max = 500): number {
  * The local worker: receives hook events, queues them for compression, and
  * serves the JSON API and the viewer. Listens on 127.0.0.1 only.
  */
-export function createWorker(store: Store, processor: Processor, settings: Settings, codeFor?: CodeProvider): Server {
-  const ingest = createIngest(store, processor, settings, codeFor);
+export function createWorker(
+  store: Store,
+  processor: Processor,
+  settings: Settings,
+  codeFor?: CodeProvider,
+  extras: IngestExtras & ToolExtras = {},
+): Server {
+  const ingest = createIngest(store, processor, settings, codeFor, extras);
 
   const routes: Record<string, (url: URL, req: IncomingMessage) => Promise<unknown> | unknown> = {
     "GET /health": () => ({ ok: true, pid: process.pid }),
@@ -62,12 +68,13 @@ export function createWorker(store: Store, processor: Processor, settings: Setti
     "POST /events/tool": async (_u, req) => ingest.tool(await readJson(req)),
     "POST /events/session-end": async (_u, req) => ingest.sessionEnd(await readJson(req)),
     "POST /events/pre-tool": async (_u, req) => ingest.preTool(await readJson(req)),
+    "POST /events/stop": async (_u, req) => ingest.stop(await readJson(req)),
     "POST /code/tool": async (_u, req) => {
       const body = (await readJson(req)) as { cwd?: string; name?: string; args?: Record<string, unknown> };
       if (!body.cwd || !body.name) throw new HttpError(400, "cwd and name are required");
       const code = codeFor?.(body.cwd);
       if (!code) throw new HttpError(404, "no working tree at cwd");
-      return { text: await runCodeTool(code, body.name, body.args ?? {}) };
+      return { text: await runCodeTool(code, body.name, body.args ?? {}, extras) };
     },
     "POST /api/process": () => {
       void processor.kick();

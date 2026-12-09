@@ -11,6 +11,8 @@ export interface Session {
   claude_pid?: number | null;
   root?: string | null;
   branch?: string | null;
+  repo_id?: string | null;
+  transcript_offset?: number;
 }
 
 export interface Prompt {

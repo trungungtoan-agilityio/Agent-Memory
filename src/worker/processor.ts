@@ -2,6 +2,15 @@ import type { Compressor } from "../compress/compressor.js";
 import { RefusalError } from "../compress/compressor.js";
 import type { Settings } from "../config.js";
 import type { Store } from "../db/store.js";
+import { History } from "../history/history.js";
+import type { Session } from "../types.js";
+
+/** Where a session works, so history gets its repository, branch and commit. */
+export interface HistoryContext {
+  place(session: Session): { repoId: string; root: string; branch: string | null; commit: string | null } | null;
+  /** The code-map feature most of these files belong to. */
+  featureOf(root: string, files: string[]): string | null;
+}
 
 export interface Logger {
   info(msg: string): void;
@@ -25,7 +34,12 @@ export class Processor {
     private readonly compressor: Compressor,
     private readonly settings: Pick<Settings, "batchSize" | "maxAttempts">,
     private readonly log: Logger = silentLogger,
-  ) {}
+    private readonly historyContext?: HistoryContext,
+  ) {
+    this.history = new History(store.db);
+  }
+
+  readonly history: History;
 
   /** Ask for a summary of a session once its pending events are processed. */
   requestSummary(sessionId: string): void {
@@ -66,17 +80,30 @@ export class Processor {
     if (!session || events.length === 0) return false;
     const ids = events.map((e) => e.id);
     try {
-      const drafts = await this.compressor.observe(this.store.promptsFor(sessionId), events);
+      const place = this.historyContext?.place(session) ?? null;
+      const openItems = place ? this.history.open(place.repoId) : [];
+      const result = await this.compressor.observe(this.store.promptsFor(sessionId), events, openItems);
+      const drafts = result.observations;
+      const where = { sessionId, branch: place?.branch ?? null, commit: place?.commit ?? null };
       this.store.db.exec("BEGIN IMMEDIATE");
       try {
-        this.store.addObservations(sessionId, session.project, drafts);
+        this.store.addObservations(sessionId, session.project, drafts, Date.now(), where);
+        if (place) {
+          for (const item of result.items) {
+            const feature = this.historyContext!.featureOf(place.root, item.files);
+            this.history.create(place.repoId, { ...item, feature }, where);
+          }
+          for (const u of result.updates) this.history.update(u.id, { status: u.status || null, note: u.note }, where);
+        }
         this.store.markEventsDone(ids);
         this.store.db.exec("COMMIT");
       } catch (err) {
         this.store.db.exec("ROLLBACK");
         throw err;
       }
-      this.log.info(`session ${sessionId}: ${events.length} events -> ${drafts.length} observations`);
+      this.log.info(
+        `session ${sessionId}: ${events.length} events -> ${drafts.length} observations, ${result.items.length} new items, ${result.updates.length} updates`,
+      );
     } catch (err) {
       const msg = (err as Error).message;
       // A refusal won't change on retry: park the batch as failed right away.
