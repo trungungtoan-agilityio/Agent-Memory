@@ -46,8 +46,10 @@ export const SettingsSchema = z.object({
       aliasLanguage: z.string().default("Vietnamese"),
       /** Budget for the feature map given to a new session, in tokens. */
       contextTokens: z.number().int().min(0).default(1200),
+      /** Working trees with more source files than this are not indexed. */
+      maxFiles: z.number().int().min(1).default(50_000),
     })
-    .default({ aliasLanguage: "Vietnamese", contextTokens: 1200 }),
+    .default({ aliasLanguage: "Vietnamese", contextTokens: 1200, maxFiles: 50_000 }),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;

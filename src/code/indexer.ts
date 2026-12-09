@@ -1,28 +1,21 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import { homeDir } from "../config.js";
-import { extract, isTestPath } from "./extract.js";
+import type { ParseCache } from "./cache.js";
+import { extract, isTestPath, type Extraction } from "./extract.js";
 import { languageFor, parserFor } from "./languages.js";
 import { CodeIndex } from "./store.js";
+import { git } from "./git.js";
+
+export { currentBranch, repoKey, repoRoot } from "./git.js";
 
 export const MAX_FILE_BYTES = 1024 * 1024;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "coverage", ".next", ".nuxt", ".turbo", ".cache", "vendor"]);
 
-function git(cwd: string, args: string[]): string | null {
-  try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 });
-  } catch {
-    return null;
-  }
-}
 
-/** The working tree a folder belongs to: its git top level, or the folder itself. */
-export function repoRoot(cwd: string): string {
-  const top = git(cwd, ["rev-parse", "--show-toplevel"])?.trim();
-  return realpathSync(top || cwd);
-}
+
+
 
 /** Where the index of a working tree lives: `<home>/code/<name>-<hash>.db`. */
 export function indexPath(root: string, home = homeDir()): string {
@@ -95,53 +88,78 @@ export interface IndexReport {
  * Bring the index of a working tree up to date. Only files whose content hash
  * changed are parsed again; deleted files are dropped.
  */
-export async function indexRepo(root: string, index: CodeIndex, onProgress?: (done: number, total: number) => void): Promise<IndexReport> {
+export async function indexRepo(
+  root: string,
+  index: CodeIndex,
+  onProgress?: (done: number, total: number) => void,
+  cache?: ParseCache,
+  maxFiles = Infinity,
+): Promise<IndexReport> {
   const started = Date.now();
   const files = listSourceFiles(root);
+  if (files.length > maxFiles) {
+    throw new Error(`${root} has ${files.length} source files, more than codeMap.maxFiles (${maxFiles}); not indexed`);
+  }
   const known = index.fileHashes();
   const seen = new Set<string>();
   let parsed = 0;
   let skipped = 0;
 
   const BATCH = 200;
+  let lastYield = Date.now();
   for (let i = 0; i < files.length; i += BATCH) {
-    index.db.exec("BEGIN");
-    try {
-      for (const path of files.slice(i, i + BATCH)) {
-        const abs = join(root, path);
-        let content: Buffer;
-        try {
-          if (statSync(abs).size > MAX_FILE_BYTES) {
-            skipped++;
-            continue;
-          }
-          content = readFileSync(abs);
-        } catch {
-          continue; // deleted while indexing, or unreadable
+    // Read and parse outside the write transaction, so other processes using
+    // this index (or the parse cache) wait only for the short write below.
+    const ready: { info: Parameters<CodeIndex["putFile"]>[0]; extraction: Extraction }[] = [];
+    const fresh: { hash: string; lang: string; extraction: Extraction }[] = [];
+    for (const path of files.slice(i, i + BATCH)) {
+      if (Date.now() - lastYield > 30) {
+        await new Promise((r) => setImmediate(r)); // parsing is synchronous: let the worker answer hooks
+        lastYield = Date.now();
+      }
+      const abs = join(root, path);
+      let content: Buffer;
+      try {
+        if (statSync(abs).size > MAX_FILE_BYTES) {
+          skipped++;
+          continue;
         }
-        seen.add(path);
-        const hash = createHash("sha1").update(content).digest("hex");
-        if (known.get(path) === hash) continue;
-        const lang = languageFor(path)!;
-        const parser = await parserFor(lang);
-        const text = content.toString("utf8");
-        const tree = parser.parse(text);
+        content = readFileSync(abs);
+      } catch {
+        continue; // deleted while indexing, or unreadable
+      }
+      seen.add(path);
+      const hash = createHash("sha1").update(content).digest("hex");
+      if (known.get(path) === hash) continue;
+      const lang = languageFor(path)!;
+      const text = content.toString("utf8");
+      let extraction: Extraction | undefined = cache?.get(hash, lang);
+      if (!extraction) {
+        const tree = (await parserFor(lang)).parse(text);
         if (!tree) {
           skipped++;
           continue;
         }
         try {
-          const lines = text.split("\n").length;
-          index.putFile({ path, lang, hash, size: content.length, lines, isTest: isTestPath(path) }, extract(tree));
-          parsed++;
+          extraction = extract(tree);
         } finally {
           tree.delete();
         }
+        fresh.push({ hash, lang, extraction });
       }
-      index.db.exec("COMMIT");
-    } catch (err) {
-      index.db.exec("ROLLBACK");
-      throw err;
+      ready.push({ info: { path, lang, hash, size: content.length, lines: text.split("\n").length, isTest: isTestPath(path) }, extraction });
+    }
+    cache?.putMany(fresh);
+    if (ready.length) {
+      index.db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const r of ready) index.putFile(r.info, r.extraction);
+        index.db.exec("COMMIT");
+      } catch (err) {
+        index.db.exec("ROLLBACK");
+        throw err;
+      }
+      parsed += ready.length;
     }
     onProgress?.(Math.min(i + BATCH, files.length), files.length);
   }
@@ -154,7 +172,7 @@ export async function indexRepo(root: string, index: CodeIndex, onProgress?: (do
     }
   }
 
-  const { resolved, total } = parsed || removed ? index.resolve(readPathAliases(root)) : { resolved: -1, total: -1 };
+  const { resolved, total } = parsed || removed ? await index.resolve(readPathAliases(root)) : { resolved: -1, total: -1 };
   index.setMeta("root", root);
   index.setMeta("indexed_at", String(Date.now()));
   const head = git(root, ["rev-parse", "HEAD"])?.trim();

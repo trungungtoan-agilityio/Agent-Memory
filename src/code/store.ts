@@ -72,7 +72,7 @@ export class CodeIndex {
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+    this.db.exec("PRAGMA busy_timeout = 60000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;");
     migrateCode(this.db);
   }
 
@@ -159,7 +159,14 @@ export class CodeIndex {
    * path, calls by name (same file, then imported files, then a unique
    * definition anywhere). Cheap enough to run after every index pass.
    */
-  resolve(aliases: Record<string, string[]> = {}): { resolved: number; total: number } {
+  async resolve(aliases: Record<string, string[]> = {}): Promise<{ resolved: number; total: number }> {
+    let lastYield = Date.now();
+    // big repos have 100k+ edges: let the worker answer hooks now and then
+    const maybeYield = async () => {
+      if (Date.now() - lastYield < 30) return;
+      await new Promise((r) => setImmediate(r));
+      lastYield = Date.now();
+    };
     const files = this.db.prepare("SELECT id, path FROM files").all() as unknown as { id: number; path: string }[];
     const byPath = new Map(files.map((f) => [f.path, f.id]));
     const pathOf = new Map(files.map((f) => [f.id, f.path]));
@@ -203,9 +210,10 @@ export class CodeIndex {
     const importsOf = new Map<number, Set<number>>();
     const update = this.db.prepare("UPDATE edges SET target_file_id = ?, target_symbol_id = ? WHERE id = ?");
     let resolved = 0;
-    this.db.exec("BEGIN");
+    this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const e of edges) {
+        await maybeYield();
         if (e.kind !== "import" || !e.module) continue;
         const fileId = resolveModule(pathOf.get(e.file_id)!, e.module);
         let symId: number | null = null;
@@ -221,6 +229,7 @@ export class CodeIndex {
         update.run(fileId, symId, e.id);
       }
       for (const e of edges) {
+        await maybeYield();
         if (e.kind === "import") continue;
         const name = e.target.includes(".") ? e.target.split(".").pop()! : e.target;
         const candidates = byName.get(name);

@@ -1,9 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { CodeService } from "../code/service.js";
-import type { Store } from "../db/store.js";
-import { registerCodeTools } from "./code-tools.js";
+import { claudePid } from "../claude-pid.js";
+import { repoKey, repoRoot } from "../code/git.js";
+import type { CodeService } from "../code/service.js";
+import type { Store, WorkTouch } from "../db/store.js";
+import { registerCodeTools, type CodeToolCaller } from "./code-tools.js";
 import { projectFor } from "../project.js";
 import { OBSERVATION_TYPES, type Observation, type Summary } from "../types.js";
 
@@ -31,10 +33,30 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
  * in layers: `search` gives a short index, `get_observations` the details.
  */
 export interface McpOptions {
-  /** Open the code index of the working tree (default: the one holding defaultCwd). */
-  code?: () => CodeService;
+  /** Runs code tools; default: an index opened in this process for defaultCwd. */
+  callCode?: CodeToolCaller;
   /** Leave out the code tools (tests of the memory tools). */
   noCode?: boolean;
+  /** The Claude Code process this server belongs to (ties MCP calls to a session). */
+  claudePid?: number;
+}
+
+function ago(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+
+function formatWork(rows: WorkTouch[], self: string | undefined, now = Date.now()): string {
+  if (!rows.length) return "No other session is working on this repository right now.";
+  const bySession = new Map<string, WorkTouch[]>();
+  for (const r of rows) bySession.set(r.session_id, [...(bySession.get(r.session_id) ?? []), r]);
+  return [...bySession.entries()]
+    .map(([id, list]) => {
+      const head = `## Session ${id.slice(0, 8)}${id === self ? " (this session)" : ""} — branch ${list[0]!.branch ?? "?"} at ${list[0]!.root ?? "?"}`;
+      const lines = list.slice(0, 20).map((t) => `- ${t.kind === "claim" ? "claimed" : "edited"} ${t.path} ${ago(now - t.at)}${t.note ? ` — ${t.note}` : ""}`);
+      return [head, ...lines].join("\n");
+    })
+    .join("\n\n");
 }
 
 export function createMcpServer(store: Store, defaultCwd = process.cwd(), opts: McpOptions = {}): McpServer {
@@ -111,13 +133,63 @@ export function createMcpServer(store: Store, defaultCwd = process.cwd(), opts: 
 
   if (!opts.noCode) {
     let code: CodeService | null = null;
-    registerCodeTools(server, opts.code ?? (() => (code ??= new CodeService(defaultCwd))));
+    // the code index is loaded only when a code tool is first used here
+    const local: CodeToolCaller = async (name, args) => {
+      const [{ CodeService }, { runCodeTool }] = await Promise.all([import("../code/service.js"), import("../code/tools.js")]);
+      return runCodeTool((code ??= new CodeService(defaultCwd)), name, args);
+    };
+    registerCodeTools(server, opts.callCode ?? local);
   }
+
+  // ---- parallel work: who is working where, and claims ----------------------
+  const place = () => {
+    const root = repoRoot(defaultCwd);
+    const pid = opts.claudePid ?? claudePid();
+    return { root, repo: repoKey(root), session: store.sessionByClaudePid(pid)?.id };
+  };
+
+  server.registerTool(
+    "who_is_working",
+    {
+      description:
+        "Other Claude sessions (other windows, worktrees or branches) working on this repository now: the files they edited in the last 2 hours and what they claimed. Check before starting work on shared code.",
+      inputSchema: {},
+    },
+    () => {
+      const { repo, session } = place();
+      return text(formatWork(store.activeWork(repo, 2 * 3_600_000), session));
+    },
+  );
+
+  server.registerTool(
+    "claim",
+    {
+      description:
+        "Tell other sessions which files or folders you are working on (a folder path ending in \"/\" covers everything under it). " +
+        "Other sessions are warned before they edit them. Claims end when your session ends, or with release: true.",
+      inputSchema: {
+        paths: z.array(z.string().min(1)).min(1).describe("Repository-relative files or folders, e.g. src/receipts/"),
+        note: z.string().optional().describe("What you are doing, shown to others"),
+        release: z.boolean().optional().describe("Release these claims instead"),
+      },
+    },
+    ({ paths, note, release }) => {
+      const { repo, session } = place();
+      if (!session) return text("This session is not known yet (no hook event received); claims need the recall-mem hooks.");
+      const clean = paths.map((p) => p.replace(/^\.\//, ""));
+      if (release) {
+        const n = clean.reduce((acc, p) => acc + store.release(session, repo, p), 0);
+        return text(`Released ${n} claim(s).`);
+      }
+      for (const p of clean) store.touch(session, repo, p, "claim", note ?? null);
+      return text(`Claimed ${clean.join(", ")}.`);
+    },
+  );
 
   return server;
 }
 
-export async function runMcp(store: Store): Promise<void> {
-  const server = createMcpServer(store);
+export async function runMcp(store: Store, callCode?: CodeToolCaller): Promise<void> {
+  const server = createMcpServer(store, process.cwd(), { callCode });
   await server.connect(new StdioServerTransport());
 }

@@ -13,6 +13,16 @@ import { migrate } from "./schema.js";
 
 type Row = Record<string, SQLInputValue>;
 
+export interface WorkTouch {
+  session_id: string;
+  path: string;
+  kind: "edit" | "claim";
+  note: string | null;
+  at: number;
+  root: string | null;
+  branch: string | null;
+}
+
 export interface SearchOptions {
   query?: string;
   project?: string;
@@ -26,7 +36,7 @@ export class Store {
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA busy_timeout = 60000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     migrate(this.db);
   }
 
@@ -53,6 +63,7 @@ export class Store {
 
   endSession(id: string, now = Date.now()): void {
     this.db.prepare("UPDATE sessions SET status = 'ended', ended_at = ? WHERE id = ?").run(now, id);
+    this.db.prepare("DELETE FROM file_touches WHERE session_id = ? AND kind = 'claim'").run(id);
   }
 
   listSessions(project?: string, limit = 50): Session[] {
@@ -71,6 +82,60 @@ export class Store {
          FROM sessions s GROUP BY s.project ORDER BY MAX(s.started_at) DESC`,
       )
       .all() as unknown as { project: string; sessions: number; observations: number }[];
+  }
+
+  /** Where a session runs: its Claude Code process, working tree and branch. */
+  setSessionPlace(id: string, place: { claudePid?: number | null; root?: string | null; branch?: string | null }): void {
+    this.db
+      .prepare("UPDATE sessions SET claude_pid = COALESCE(?, claude_pid), root = COALESCE(?, root), branch = COALESCE(?, branch) WHERE id = ?")
+      .run(place.claudePid ?? null, place.root ?? null, place.branch ?? null, id);
+  }
+
+  /** The newest active session of a Claude Code process (MCP servers only know the process). */
+  sessionByClaudePid(pid: number): Session | undefined {
+    return this.db
+      .prepare("SELECT * FROM sessions WHERE claude_pid = ? AND status = 'active' ORDER BY started_at DESC LIMIT 1")
+      .get(pid) as Session | undefined;
+  }
+
+  // ---- parallel work ------------------------------------------------------
+
+  touch(sessionId: string, repo: string, path: string, kind: "edit" | "claim", note: string | null = null, now = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO file_touches (session_id, repo, path, kind, note, at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO UPDATE SET at = excluded.at, note = COALESCE(excluded.note, file_touches.note)`,
+      )
+      .run(sessionId, repo, path, kind, note, now);
+  }
+
+  release(sessionId: string, repo: string, path?: string): number {
+    const res = path
+      ? this.db.prepare("DELETE FROM file_touches WHERE session_id = ? AND repo = ? AND kind = 'claim' AND path = ?").run(sessionId, repo, path)
+      : this.db.prepare("DELETE FROM file_touches WHERE session_id = ? AND repo = ? AND kind = 'claim'").run(sessionId, repo);
+    return Number(res.changes);
+  }
+
+  /** Other active sessions that edited or claimed this file (or a folder holding it) recently. */
+  othersOn(repo: string, path: string, sessionId: string, sinceMs: number, now = Date.now()): WorkTouch[] {
+    return this.db
+      .prepare(
+        `SELECT t.session_id, t.path, t.kind, t.note, t.at, s.root, s.branch FROM file_touches t JOIN sessions s ON s.id = t.session_id
+         WHERE t.repo = ? AND t.session_id != ? AND s.status = 'active' AND (t.kind = 'claim' OR t.at >= ?)
+           AND (t.path = ? OR (substr(t.path, -1) = '/' AND substr(?, 1, length(t.path)) = t.path))
+         ORDER BY t.at DESC`,
+      )
+      .all(repo, sessionId, now - sinceMs, path, path) as unknown as WorkTouch[];
+  }
+
+  /** Active sessions on a repository and what they touched recently. */
+  activeWork(repo: string, sinceMs: number, now = Date.now()): WorkTouch[] {
+    return this.db
+      .prepare(
+        `SELECT t.session_id, t.path, t.kind, t.note, t.at, s.root, s.branch FROM file_touches t JOIN sessions s ON s.id = t.session_id
+         WHERE t.repo = ? AND s.status = 'active' AND (t.kind = 'claim' OR t.at >= ?) ORDER BY t.session_id, t.at DESC`,
+      )
+      .all(repo, now - sinceMs) as unknown as WorkTouch[];
   }
 
   // ---- prompts ------------------------------------------------------------

@@ -1,19 +1,26 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { repoRoot } from "./code/indexer.js";
-import { formatImpact, impactOf, resolveTargets } from "./code/impact.js";
-import { ClaudeLabeler } from "./code/labeler.js";
-import { CodeService, formatFeatures, formatHits, formatInfo } from "./code/service.js";
-import { ClaudeCompressor } from "./compress/compressor.js";
 import { dbPath, ensureHome, loadSettings, workerUrl } from "./config.js";
-import { buildContext } from "./context/builder.js";
-import { Store } from "./db/store.js";
-import { HOOK_EVENTS, isWorkerUp, runHook, spawnWorker, type HookEvent } from "./hooks/client.js";
-import { runMcp } from "./mcp/server.js";
+import type { Store } from "./db/store.js";
+import { ensureWorkerUp, HOOK_EVENTS, isWorkerUp, runHook, spawnWorker, type HookEvent } from "./hooks/client.js";
+import type { CodeService } from "./code/service.js";
+import type { CodeToolCaller } from "./mcp/code-tools.js";
 import { projectFor } from "./project.js";
-import { Processor, type Logger } from "./worker/processor.js";
-import { createWorker } from "./worker/server.js";
+import type { Logger } from "./worker/processor.js";
+
+// Heavy modules (tree-sitter, Anthropic SDK, MCP SDK) load only for the commands
+// that need them, so hooks and the MCP server start fast and stay small.
+async function lib() {
+  const [service, impact, labeler, builder] = await Promise.all([
+    import("./code/service.js"),
+    import("./code/impact.js"),
+    import("./code/labeler.js"),
+    import("./context/builder.js"),
+  ]);
+  return { ...service, ...impact, ...labeler, ...builder };
+}
+const HEAVY = new Set(["context", "search", "index", "where", "info", "impact", "map", "feature", "glossary"]);
 
 const USAGE = `recall-mem — persistent memory for Claude Code
 
@@ -38,22 +45,29 @@ const logger: Logger = {
   error: (m) => console.error(`${new Date().toISOString()} ERROR ${m}`),
 };
 
-function openStore(): Store {
+async function openStore(): Promise<Store> {
   ensureHome();
+  const { Store } = await import("./db/store.js");
   return new Store(dbPath());
 }
 
 async function runWorker(): Promise<void> {
+  const [{ ClaudeCompressor }, { CodeRegistry }, { Processor }, { createWorker }] = await Promise.all([
+    import("./compress/compressor.js"),
+    import("./code/registry.js"),
+    import("./worker/processor.js"),
+    import("./worker/server.js"),
+  ]);
   const settings = loadSettings();
   const home = ensureHome();
-  const store = openStore();
+  const store = await openStore();
   const processor = new Processor(store, new ClaudeCompressor(settings), settings, logger);
-  const codes = new Map<string, CodeService>();
+  const registry = new CodeRegistry({ watch: true, maxFiles: settings.codeMap.maxFiles, onError: (m) => logger.error(m) });
   const codeFor = (cwd: string): CodeService | null => {
     try {
-      const root = repoRoot(cwd);
-      let code = codes.get(root);
-      if (!code) codes.set(root, (code = new CodeService(root)));
+      const code = registry.get(cwd);
+      if (!code) return null; // not a git working tree
+      const root = code.root;
       // keep the index fresh in the background; the map given now is the last one built
       void code.ensureFresh().catch((err: Error) => logger.error(`index ${root}: ${err.message}`));
       return code;
@@ -80,6 +94,7 @@ async function runWorker(): Promise<void> {
 
   const shutdown = () => {
     clearInterval(sweep);
+    registry.close();
     server.close();
     store.close();
     rmSync(pidFile, { force: true });
@@ -91,6 +106,7 @@ async function runWorker(): Promise<void> {
 
 async function main(argv: string[]): Promise<void> {
   const [cmd, ...rest] = argv;
+  const L = HEAVY.has(cmd ?? "") ? await lib() : null;
   switch (cmd) {
     case "worker":
       return runWorker();
@@ -117,22 +133,48 @@ async function main(argv: string[]): Promise<void> {
       if (!(event in HOOK_EVENTS)) throw new Error(`unknown hook event: ${rest[0] ?? "(none)"}`);
       return runHook(event);
     }
-    case "mcp":
-      return runMcp(openStore());
+    case "mcp": {
+      // Code tools run in the shared worker (one index for every window and
+      // worktree); this process stays small. Without a worker they run here.
+      const settings = loadSettings();
+      const cwd = process.cwd();
+      let local: CodeService | null = null;
+      const callCode: CodeToolCaller = async (name, args) => {
+        if (process.env.RECALL_MEM_LOCAL_CODE !== "1" && (await ensureWorkerUp(settings))) {
+          try {
+            const res = await fetch(`${workerUrl(settings)}/code/tool`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ cwd, name, args }),
+              signal: AbortSignal.timeout(120_000),
+            });
+            const out = (await res.json()) as { text?: string; error?: string };
+            if (res.ok && typeof out.text === "string") return out.text;
+            if (res.status !== 404) throw new Error(out.error ?? `worker answered ${res.status}`);
+          } catch (err) {
+            if ((err as Error).name !== "TypeError") throw err; // network errors fall through to local
+          }
+        }
+        const [{ CodeService }, { runCodeTool }] = await Promise.all([import("./code/service.js"), import("./code/tools.js")]);
+        return runCodeTool((local ??= new CodeService(cwd)), name, args);
+      };
+      const { runMcp } = await import("./mcp/server.js");
+      return runMcp(await openStore(), callCode);
+    }
     case "context": {
-      const store = openStore();
-      console.log(buildContext(store, projectFor(rest[0] ?? process.cwd()), loadSettings().context) || "(no memory yet)");
+      const store = await openStore();
+      console.log(L!.buildContext(store, projectFor(rest[0] ?? process.cwd()), loadSettings().context) || "(no memory yet)");
       return store.close();
     }
     case "search": {
-      const store = openStore();
+      const store = await openStore();
       const found = store.searchObservations({ query: rest.join(" "), project: projectFor(process.cwd()) });
       for (const o of found) console.log(`#${o.id} [${o.type}] ${o.title}`);
       if (!found.length) console.log("nothing found");
       return store.close();
     }
     case "index": {
-      const code = new CodeService(rest[0] ?? process.cwd());
+      const code = new L!.CodeService(rest[0] ?? process.cwd());
       const report = await code.refresh((done, total) => process.stderr.write(`\r${done}/${total} files`));
       process.stderr.write("\n");
       console.log(`${report.root}: ${report.files} files, ${report.parsed} parsed, ${report.removed} removed in ${report.ms} ms`);
@@ -140,29 +182,29 @@ async function main(argv: string[]): Promise<void> {
       return code.close();
     }
     case "where": {
-      const code = new CodeService(process.cwd());
+      const code = new L!.CodeService(process.cwd());
       await code.refresh();
-      console.log(formatHits(code.whereIs(rest.join(" "))));
+      console.log(L!.formatHits(code.whereIs(rest.join(" "))));
       return code.close();
     }
     case "info": {
-      const code = new CodeService(process.cwd());
+      const code = new L!.CodeService(process.cwd());
       await code.refresh();
-      console.log(formatInfo(code.info(rest.join(" "))));
+      console.log(L!.formatInfo(code.info(rest.join(" "))));
       return code.close();
     }
     case "impact": {
-      const code = new CodeService(process.cwd());
+      const code = new L!.CodeService(process.cwd());
       await code.refresh();
-      console.log(formatImpact(impactOf(code.index, resolveTargets(code.index, rest.join(" ")))));
+      console.log(L!.formatImpact(L!.impactOf(code.index, L!.resolveTargets(code.index, rest.join(" ")))));
       return code.close();
     }
     case "map": {
-      const code = new CodeService(process.cwd());
+      const code = new L!.CodeService(process.cwd());
       await code.refresh();
       if (rest.includes("--label")) {
         const settings = loadSettings();
-        const labeler = new ClaudeLabeler({ ...settings, aliasLanguage: settings.codeMap.aliasLanguage });
+        const labeler = new L!.ClaudeLabeler({ ...settings, aliasLanguage: settings.codeMap.aliasLanguage });
         const r = await code.labelFeatures(labeler, { all: rest.includes("--all") });
         console.error(`labeled ${r.labeled} features, glossary +${r.glossaryAdded} (${code.glossary.file})`);
       }
@@ -170,13 +212,13 @@ async function main(argv: string[]): Promise<void> {
       return code.close();
     }
     case "feature": {
-      const code = new CodeService(process.cwd());
+      const code = new L!.CodeService(process.cwd());
       await code.refresh();
-      console.log(formatFeatures(code.findFeature(rest.join(" "))));
+      console.log(L!.formatFeatures(code.findFeature(rest.join(" "))));
       return code.close();
     }
     case "glossary": {
-      const code = new CodeService(process.cwd());
+      const code = new L!.CodeService(process.cwd());
       const arg = rest.join(" ");
       if (arg.includes("=")) {
         const [term, words] = arg.split("=", 2) as [string, string];

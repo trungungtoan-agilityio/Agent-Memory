@@ -76,11 +76,17 @@ export const CODE_MIGRATIONS: string[] = [
   `,
 ];
 
-export function migrateCode(db: DatabaseSync): void {
-  const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  for (let v = user_version; v < CODE_MIGRATIONS.length; v++) {
-    db.exec("BEGIN");
+export function migrateCode(db: DatabaseSync): number {
+  // Each step re-reads the version inside its write transaction, so several
+  // processes opening the database at once (hooks, MCP, worker) migrate it once.
+  for (;;) {
+    db.exec("BEGIN IMMEDIATE");
     try {
+      const { user_version: v } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+      if (v >= CODE_MIGRATIONS.length) {
+        db.exec("COMMIT");
+        return v;
+      }
       db.exec(CODE_MIGRATIONS[v]!);
       db.exec(`PRAGMA user_version = ${v + 1}`);
       db.exec("COMMIT");

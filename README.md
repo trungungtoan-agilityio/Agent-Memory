@@ -38,6 +38,14 @@ node dist/cli.js info ReceiptService
 
 Indexes live in `~/.recall-mem/code/`, one per working tree.
 
+### Many sessions, worktrees and branches at once
+
+- **One shared worker** holds the code index of every working tree on the machine. MCP servers (one per Claude Code window) only forward code-tool calls to it and stay small; without a worker they fall back to indexing in-process (`RECALL_MEM_LOCAL_CODE=1` forces this).
+- **Parse cache by file content** (`~/.recall-mem/code/parse-cache.db`): worktrees and branches of one repository share most files, so the second worktree indexes almost without parsing.
+- **File watching**: a save or `git checkout` marks the tree dirty and it is re-indexed ~1.5 s later. Indexing yields to the worker between files, so hooks are answered while it runs.
+- Only **git working trees** are indexed (never a home or temp folder), and at most `codeMap.maxFiles` (default 50,000) source files.
+- **Who works where**: every Edit/Write is recorded per session with its branch and worktree. Before an edit, the PreToolUse check also warns when another active session (another window, worktree or branch of the same clone) edited or claimed the same file in the last 2 hours. MCP `claim` (files, or a folder ending in `/`, with a note) and `who_is_working`. Claims end with the session.
+
 ### Impact and checks before editing
 
 - MCP `impact`: before changing a function, class, component or file, everything that can break: direct and indirect callers, importers, UI that renders it, routes it handles, the other side of the events it emits or listens to, and the tests to run. CLI: `recall-mem impact <name|path>`.

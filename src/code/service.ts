@@ -1,7 +1,8 @@
 import type { SymbolKind } from "./extract.js";
 import { FEATURES_VERSION, rebuildFeatures } from "./features.js";
 import { Glossary, type GlossaryEntry } from "./glossary.js";
-import { indexPath, indexRepo, repoRoot, type IndexReport } from "./indexer.js";
+import type { ParseCache } from "./cache.js";
+import { indexPath, indexRepo, repoKey, repoRoot, type IndexReport } from "./indexer.js";
 import type { FeatureSketch, Labeler } from "./labeler.js";
 import { foldAccents } from "./names.js";
 import { CodeIndex, type SymbolHit, type SymbolRow } from "./store.js";
@@ -49,11 +50,23 @@ export class CodeService {
   readonly index: CodeIndex;
   private lastRefresh = 0;
   private refreshing: Promise<IndexReport> | null = null;
+  /** Set by a file watcher: the next ensureFresh re-indexes regardless of age. */
+  dirty = false;
+  /** Last time a session asked for this working tree. */
+  lastUsed = Date.now();
 
   readonly glossary: Glossary;
+  /** Same for every worktree of one repository. */
+  readonly repo: string;
+  private readonly cache?: ParseCache;
 
-  constructor(cwd: string, home?: string) {
+  private readonly maxFiles?: number;
+
+  constructor(cwd: string, home?: string, opts: { cache?: ParseCache; maxFiles?: number } = {}) {
+    this.maxFiles = opts.maxFiles;
     this.root = repoRoot(cwd);
+    this.repo = repoKey(this.root);
+    this.cache = opts.cache;
     const path = indexPath(this.root, home);
     this.index = new CodeIndex(path);
     this.glossary = new Glossary(Glossary.locate(this.root, path));
@@ -66,12 +79,13 @@ export class CodeService {
 
   /** Re-index when the last pass is older than `maxAgeMs` (only changed files are parsed). */
   async ensureFresh(maxAgeMs = 30_000): Promise<IndexReport | null> {
-    if (Date.now() - this.lastRefresh < maxAgeMs) return null;
+    if (Date.now() - this.lastRefresh < maxAgeMs && !this.dirty) return null;
+    this.dirty = false;
     return this.refresh();
   }
 
   refresh(onProgress?: (done: number, total: number) => void): Promise<IndexReport> {
-    this.refreshing ??= indexRepo(this.root, this.index, onProgress)
+    this.refreshing ??= indexRepo(this.root, this.index, onProgress, this.cache, this.maxFiles)
       .then((report) => {
         const stale = this.index.getMeta("features_version") !== FEATURES_VERSION;
         if (report.parsed || report.removed || stale) rebuildFeatures(this.index);
