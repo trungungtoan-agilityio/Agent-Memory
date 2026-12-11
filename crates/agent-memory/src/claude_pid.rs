@@ -38,7 +38,56 @@ pub fn claude_pid() -> u32 {
     std::os::unix::process::parent_id()
 }
 
-#[cfg(not(unix))]
+/// Windows: walk up the process tree (ToolHelp snapshot) to a process whose
+/// name says claude, else the parent.
+#[cfg(windows)]
+pub fn claude_pid() -> u32 {
+    use std::collections::HashMap;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut procs: HashMap<u32, (u32, String)> = HashMap::new();
+    // SAFETY: plain Win32 calls on a snapshot handle we own and close.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e);
+        while ok != 0 {
+            let len = e
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(e.szExeFile.len());
+            procs.insert(
+                e.th32ProcessID,
+                (
+                    e.th32ParentProcessID,
+                    String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase(),
+                ),
+            );
+            ok = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+    }
+    let parent = procs.get(&std::process::id()).map(|p| p.0).unwrap_or(0);
+    let mut pid = parent;
+    for _ in 0..5 {
+        match procs.get(&pid) {
+            Some((_, name)) if name.contains("claude") => return pid,
+            Some((ppid, _)) if *ppid != 0 && *ppid != pid => pid = *ppid,
+            _ => break,
+        }
+    }
+    parent
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn claude_pid() -> u32 {
     0
 }
@@ -46,7 +95,6 @@ pub fn claude_pid() -> u32 {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[cfg(unix)]
     fn finds_a_parent() {
         assert!(super::claude_pid() > 0);
     }
