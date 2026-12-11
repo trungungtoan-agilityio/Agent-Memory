@@ -623,3 +623,77 @@ fn web_requests_meet_backend_routes() {
         "{text}"
     );
 }
+
+#[test]
+fn flutter_app_is_indexed_and_linked() {
+    let files: Vec<(String, String)> = [
+        ("mobile/pubspec.yaml", "name: shop\n"),
+        (
+            "mobile/lib/widgets/money_text.dart",
+            "import 'package:flutter/material.dart';\n\nclass MoneyText extends StatelessWidget {\n  const MoneyText(this.value, {super.key});\n  final int value;\n  @override\n  Widget build(BuildContext context) => Text(formatVnd(value));\n}\n\nString formatVnd(int v) => '$v đ';\n",
+        ),
+        (
+            "mobile/lib/screens/receipt_screen.dart",
+            "import 'package:flutter/material.dart';\nimport 'package:shop/widgets/money_text.dart';\nimport '../api/receipt_api.dart';\n\nclass ReceiptScreen extends StatelessWidget {\n  const ReceiptScreen({super.key});\n  @override\n  Widget build(BuildContext context) => const MoneyText(1000);\n}\n",
+        ),
+        (
+            "mobile/lib/api/receipt_api.dart",
+            "class ReceiptApi {\n  Future<void> pay(String id) => dio.post('/api/v1/receipts/$id/pay');\n}\n",
+        ),
+        (
+            "mobile/lib/widgets/money_text.g.dart",
+            "// GENERATED CODE - DO NOT MODIFY BY HAND\npart of 'money_text.dart';\n",
+        ),
+        (
+            "mobile/test/money_text_test.dart",
+            "import 'package:shop/widgets/money_text.dart';\n\nvoid main() {\n  testWidgets('shows đ', (t) async { await t.pumpWidget(const MoneyText(1)); });\n}\n",
+        ),
+        (
+            "api/routes.go",
+            "package api\n\nfunc Register(r *gin.Engine) {\n\tr.POST(\"/api/v1/receipts/:id/pay\", payReceipt)\n}\n\nfunc payReceipt(c *gin.Context) {}\n",
+        ),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let code = service(&files);
+    let idx = &code.index;
+    assert_eq!(
+        idx.stats().unwrap()[0],
+        ("files", 5),
+        "generated .g.dart is skipped"
+    );
+    assert_eq!(kinds(idx, "MoneyText"), ["component"]);
+    let money = &code.info("MoneyText", 30)[0];
+    let users: Vec<String> = money
+        .used_by
+        .iter()
+        .map(|(k, f, p, _)| format!("{p}:{k}:{f}"))
+        .collect();
+    assert!(
+        users
+            .iter()
+            .any(|u| u
+                .starts_with("mobile/lib/screens/receipt_screen.dart:render:ReceiptScreen.build")),
+        "{users:?}"
+    );
+    let r = impact_of(idx, &resolve_targets(idx, "MoneyText"), 2);
+    assert!(
+        r.ui.iter()
+            .any(|p| p.path == "mobile/lib/screens/receipt_screen.dart"),
+        "{}",
+        format_impact(&r)
+    );
+    assert!(
+        r.tests
+            .contains(&"mobile/test/money_text_test.dart".to_string()),
+        "{}",
+        format_impact(&r)
+    );
+    // the app's request meets the Go route
+    let pay = &code.info("POST /api/v1/receipts/:id/pay", 30)[0];
+    assert!(pay
+        .used_by
+        .iter()
+        .any(|(k, f, _, _)| k == "request" && f == "ReceiptApi.pay"));
+}
