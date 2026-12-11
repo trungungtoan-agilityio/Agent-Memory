@@ -15,6 +15,14 @@
 - [x] Lọc dữ liệu riêng tư bằng thẻ `<private>`, bỏ qua tool theo cấu hình
 - [x] Test (vitest), lint, CI
 
+## Bản đồ code (đang làm)
+
+- [x] PR 1: index code TS/TSX/JS (tree-sitter WASM), index tăng dần, `where_is`, `symbol_info`
+- [ ] PR 2: bản đồ feature + từ điển thuật ngữ (tiếng Việt ↔ tên code)
+- [ ] PR 3: impact (nơi dùng chung, event, UI, test) + cảnh báo trùng code trước khi sửa
+- [ ] PR 4: daemon dùng chung cho nhiều worktree + cơ chế nhận việc
+- [ ] PR 5: lịch sử feature / quyết định / bug gắn vào bản đồ
+
 ## Ý tưởng tiếp theo (chưa làm)
 
 - [ ] Tìm kiếm theo ngữ nghĩa (embedding / vector)

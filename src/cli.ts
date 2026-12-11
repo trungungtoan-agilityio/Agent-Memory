@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CodeService, formatHits, formatInfo } from "./code/service.js";
 import { ClaudeCompressor } from "./compress/compressor.js";
 import { dbPath, ensureHome, loadSettings, workerUrl } from "./config.js";
 import { buildContext } from "./context/builder.js";
@@ -20,6 +21,9 @@ Usage:
   recall-mem mcp                    run the MCP server on stdio
   recall-mem context [cwd]          print the context a new session would get
   recall-mem search <words…>        search observations of the current project
+  recall-mem index [path]           index the code of a working tree (only changed files)
+  recall-mem where <words…>         find where code lives in the current working tree
+  recall-mem info <name>            a symbol: definition, members, uses, used by
 `;
 
 const logger: Logger = {
@@ -105,6 +109,26 @@ async function main(argv: string[]): Promise<void> {
       for (const o of found) console.log(`#${o.id} [${o.type}] ${o.title}`);
       if (!found.length) console.log("nothing found");
       return store.close();
+    }
+    case "index": {
+      const code = new CodeService(rest[0] ?? process.cwd());
+      const report = await code.refresh((done, total) => process.stderr.write(`\r${done}/${total} files`));
+      process.stderr.write("\n");
+      console.log(`${report.root}: ${report.files} files, ${report.parsed} parsed, ${report.removed} removed in ${report.ms} ms`);
+      console.log(JSON.stringify(code.index.stats()));
+      return code.close();
+    }
+    case "where": {
+      const code = new CodeService(process.cwd());
+      await code.refresh();
+      console.log(formatHits(code.whereIs(rest.join(" "))));
+      return code.close();
+    }
+    case "info": {
+      const code = new CodeService(process.cwd());
+      await code.refresh();
+      console.log(formatInfo(code.info(rest.join(" "))));
+      return code.close();
     }
     default:
       process.stdout.write(USAGE);

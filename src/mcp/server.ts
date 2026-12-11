@@ -1,7 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { CodeService } from "../code/service.js";
 import type { Store } from "../db/store.js";
+import { registerCodeTools } from "./code-tools.js";
 import { projectFor } from "../project.js";
 import { OBSERVATION_TYPES, type Observation, type Summary } from "../types.js";
 
@@ -28,7 +30,14 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
  * MCP tools that let Claude look things up in its memory. Results come back
  * in layers: `search` gives a short index, `get_observations` the details.
  */
-export function createMcpServer(store: Store, defaultCwd = process.cwd()): McpServer {
+export interface McpOptions {
+  /** Open the code index of the working tree (default: the one holding defaultCwd). */
+  code?: () => CodeService;
+  /** Leave out the code tools (tests of the memory tools). */
+  noCode?: boolean;
+}
+
+export function createMcpServer(store: Store, defaultCwd = process.cwd(), opts: McpOptions = {}): McpServer {
   const server = new McpServer({ name: "recall-mem", version: "0.1.0" });
   const defaultProject = projectFor(defaultCwd);
 
@@ -99,6 +108,11 @@ export function createMcpServer(store: Store, defaultCwd = process.cwd()): McpSe
       return text(items.length ? items.map(summaryText).join("\n\n") : "No session summaries yet.");
     },
   );
+
+  if (!opts.noCode) {
+    let code: CodeService | null = null;
+    registerCodeTools(server, opts.code ?? (() => (code ??= new CodeService(defaultCwd))));
+  }
 
   return server;
 }
