@@ -11,7 +11,7 @@ use crate::config::{ensure_home, load_settings};
 use crate::memory::git_sync::sync_repo;
 use crate::memory::history::History;
 use crate::memory::store::{now_ms, Session, Store};
-use crate::memory::team::TeamFiles;
+use crate::memory::team::{By, TeamFiles};
 use compressor::Compressor;
 use processor::{HistoryContext, Place, Processor};
 use registry::Registry;
@@ -47,7 +47,12 @@ impl HistoryContext for Context {
     fn saved(&self, store: &Store, place: &Place, ids: &[i64]) {
         let team = TeamFiles::new(Path::new(&place.root));
         if team.enabled() {
-            team.export_from(&History::new(&store.db), &place.repo_id, Some(ids));
+            team.export_from(
+                &History::new(&store.db),
+                &place.repo_id,
+                Some(ids),
+                By::Agent,
+            );
         }
     }
 }
@@ -126,7 +131,7 @@ pub fn run(compressor: Option<Arc<dyn Compressor>>) -> Result<(), String> {
             }
             let (added, merged, changed) = sync_repo(&h, &root, now_ms());
             if team.enabled() && !changed.is_empty() {
-                team.export_from(&h, &id, Some(&changed));
+                team.export_from(&h, &id, Some(&changed), By::Agent);
             }
             if added > 0 {
                 log(&format!(

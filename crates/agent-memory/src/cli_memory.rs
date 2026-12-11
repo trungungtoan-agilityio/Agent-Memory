@@ -8,7 +8,7 @@ use crate::memory::git_sync::sync_repo;
 use crate::memory::history::{export_markdown, format_items, History, ITEM_KINDS};
 use crate::memory::record;
 use crate::memory::store::{now_ms, MemoryKind, SearchOptions, Store};
-use crate::memory::team::TeamFiles;
+use crate::memory::team::{By, TeamFiles};
 use std::time::Duration;
 
 fn open_store() -> Result<Store, String> {
@@ -178,7 +178,12 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                 if let Some(root) = git_top_level(&cwd) {
                     let team = TeamFiles::new(&root);
                     if team.enabled() {
-                        team.export_from(&History::new(&store.db), &repo_id(&root), Some(&[id]));
+                        team.export_from(
+                            &History::new(&store.db),
+                            &repo_id(&root),
+                            Some(&[id]),
+                            By::Person,
+                        );
                     }
                 }
             }
@@ -205,6 +210,7 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                 let it = record::update(
                     &h,
                     &root,
+                    By::Person,
                     &target,
                     flag("status").as_deref(),
                     &flag("note").unwrap_or_default(),
@@ -241,12 +247,130 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                 details,
                 files,
             };
-            match record::create(&h, &root, &n, None, flag("force").is_some(), now_ms())? {
+            match record::create(
+                &h,
+                &root,
+                By::Person,
+                &n,
+                None,
+                flag("force").is_some(),
+                now_ms(),
+            )? {
                 record::Recorded::Created(it) => {
                     println!("recorded:\n{}", format_items(&[it], Some(&h), false));
                 }
                 record::Recorded::Duplicate(it) => {
                     println!("already recorded (use: agent-memory update {} --note …, or --force for a new one):\n{}", it.id, format_items(std::slice::from_ref(&it), Some(&h), false));
+                }
+            }
+        }
+        "review" => {
+            let root = git_root()?;
+            let team = TeamFiles::new(&root);
+            if !team.enabled() {
+                return Err("no .agentmem folder here; run: agent-memory team init".into());
+            }
+            let pending = team.pending();
+            let pick = |args: &[String]| -> Result<Vec<String>, String> {
+                if args.iter().any(|a| a == "all") {
+                    return Ok(pending.iter().map(|p| p.record.uid.clone()).collect());
+                }
+                args.iter()
+                    .map(|a| {
+                        let hits: Vec<&str> = pending
+                            .iter()
+                            .map(|p| p.record.uid.as_str())
+                            .filter(|u| u.starts_with(a.as_str()))
+                            .collect();
+                        match hits.as_slice() {
+                            [one] => Ok(one.to_string()),
+                            [] => Err(format!("nothing in the inbox starts with {a}")),
+                            _ => Err(format!(
+                                "{a} matches {} items; give more of the id",
+                                hits.len()
+                            )),
+                        }
+                    })
+                    .collect()
+            };
+            match rest.first().map(String::as_str) {
+                None | Some("list") => {
+                    if pending.is_empty() {
+                        println!(
+                            "inbox is empty{}",
+                            if team.review {
+                                ""
+                            } else {
+                                " (review is off: set \"team\": { \"review\": true } in .agentmem/config.json)"
+                            }
+                        );
+                    }
+                    for p in &pending {
+                        let r = &p.record;
+                        println!(
+                            "{}  {} [{}] {}{}{}",
+                            &r.uid[..r.uid.len().min(14)],
+                            r.kind,
+                            r.status,
+                            r.title,
+                            if p.update {
+                                "  (update of a shared item)"
+                            } else {
+                                "  (new)"
+                            },
+                            p.same_as
+                                .as_ref()
+                                .map(|u| format!("  same title as {}", &u[..u.len().min(14)]))
+                                .unwrap_or_default()
+                        );
+                        if !r.summary.is_empty() {
+                            println!("    {}", r.summary.lines().next().unwrap_or(""));
+                        }
+                        if let Some(o) = r.details.as_object() {
+                            for (k, v) in o {
+                                println!(
+                                    "    {k}: {}",
+                                    v.as_str().unwrap_or("").lines().next().unwrap_or("")
+                                );
+                            }
+                        }
+                    }
+                    if !pending.is_empty() {
+                        println!("\nagent-memory review accept <id…|all> | reject <id…>");
+                    }
+                }
+                Some("accept") => {
+                    let uids = pick(&rest[1..])?;
+                    for u in &uids {
+                        team.accept(u).map_err(|e| e.to_string())?;
+                    }
+                    println!(
+                        "accepted {} item(s) into .agentmem/history; commit it",
+                        uids.len()
+                    );
+                }
+                Some("reject") => {
+                    let uids = pick(&rest[1..])?;
+                    let store = open_store()?;
+                    let h = History::new(&store.db);
+                    let shared: Vec<String> =
+                        team.read_items().into_iter().map(|r| r.uid).collect();
+                    for u in &uids {
+                        team.reject(u).map_err(|e| e.to_string())?;
+                        // never shared: forget it here too, so it is not proposed again
+                        if !shared.contains(u) {
+                            if let Some(it) = h.by_uid(u) {
+                                store.forget(MemoryKind::Item, it.id, now_ms());
+                            }
+                        }
+                    }
+                    println!("rejected {} item(s)", uids.len());
+                }
+                _ => {
+                    return Err(
+                        "usage: agent-memory review [list] | accept <id…|all> | reject <id…|all>"
+                            .into(),
+                    )
                 }
             }
         }
@@ -287,7 +411,7 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                     if !labels.is_empty() {
                         team.write_features(&labels).map_err(|e| e.to_string())?;
                     }
-                    let n = team.export_from(&h, &id, None);
+                    let n = team.export_from(&h, &id, None, By::Person);
                     println!("created {}: {} glossary entries, {} feature names, {n} history items. Commit it.", team.dir.display(), entries.len(), labels.len());
                 }
                 Some("sync") => {
@@ -296,7 +420,7 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                     }
                     let read = team.import_into(&h, &id);
                     let (added, merged, _) = sync_repo(&h, &root, now_ms());
-                    let written = team.export_from(&h, &id, None);
+                    let written = team.export_from(&h, &id, None, By::Agent);
                     println!("read {read} items, {added} new commits ({merged} merged/fixed), wrote {written} items");
                 }
                 _ => return Err("usage: agent-memory team init|sync".into()),

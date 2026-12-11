@@ -51,6 +51,7 @@
 - [x] P0.2 Quét secret trước khi lưu/gửi; không bao giờ đọc nội dung file bí mật (`neverSend`)
 - [x] P0.3 Cấu hình chung của team trong `.agentmem/config.json` (người dùng vẫn thắng; `neverSend`, `skipTools` cộng dồn)
 - [x] P0.4 Tự ghi lịch sử: `decide`, `bug`, `record`, `update` và tool MCP `record` (không ghi trùng, lọc secret, chia sẻ ngay qua `.agentmem`)
+- [x] P0.5 `.agentmem/inbox` có duyệt (`team.review`, `agent-memory review accept|reject`), giới hạn kích thước (`team.maxText`), báo item trùng tiêu đề
 
 ## Cho team
 

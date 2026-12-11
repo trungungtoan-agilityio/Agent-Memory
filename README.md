@@ -31,10 +31,20 @@ Claude can look further back on its own with the MCP tools `search`, `timeline`,
 | `features.json` | name, other names, summary of each code-map feature; wins over generated names | anyone, `map --label` |
 | `history/<id>/item.json` | one feature, decision or bug | the worker, when an item is created or changes |
 | `history/<id>/steps/<id>.json` | each step of it | the worker |
+| `inbox/<id>/…` | items agents proposed, waiting for review (with `team.review`) | the worker, MCP `record` |
+| `config.json` | the team's settings (see *Settings*) | the lead |
 
 - One file per item and per step, so work on different branches adds different files and rarely conflicts; the history travels with the branch and is reviewed in its pull request.
 - At session start the worker reads what teammates committed into the local database (newer item wins, steps are merged), then syncs git; a newer `item.json` on disk is never overwritten.
 - `agent-memory team sync` does the same by hand and writes every item.
+- **Review** (optional): with `{ "team": { "review": true } }` in `.agentmem/config.json`, what agents write goes to `inbox/` and nobody else reads it until a person accepts it:
+  ```sh
+  agent-memory review                  # list, with "same title as …" for likely duplicates
+  agent-memory review accept <id…|all> # move into history/ (then commit)
+  agent-memory review reject <id…>     # drop it (and forget it locally if it was never shared)
+  ```
+  Items a person writes (`decide`, `bug`, `record`, `update`, `forget`) go straight to `history/`. The inbox also shows up in the pull request, so a reviewer can accept or delete files there.
+- **Size**: every shared text (summary, a detail, a step note) is cut to `team.maxText` characters (default 4000), a title to 200.
 - The code index itself is not shared: each machine builds it (fast, from the parse cache).
 
 ## History: features, decisions, bugs

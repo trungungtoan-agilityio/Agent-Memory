@@ -4,7 +4,7 @@
 
 use super::history::{statuses, valid_status, History, Item, ItemDraft, Where, ITEM_KINDS};
 use super::privacy::scrub;
-use super::team::TeamFiles;
+use super::team::{By, TeamFiles};
 use crate::code::git::{current_branch, repo_id};
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -60,10 +60,10 @@ pub fn find(h: &History, repo: &str, target: &str) -> Option<Item> {
         .find(|it| it.deleted_at.is_none() && norm(&it.title) == want)
 }
 
-fn share(h: &History, root: &Path, id: i64) {
+fn share(h: &History, root: &Path, by: By, id: i64) {
     let team = TeamFiles::new(root);
     if team.enabled() {
-        team.export_from(h, &repo_id(root), Some(&[id]));
+        team.export_from(h, &repo_id(root), Some(&[id]), by);
     }
 }
 
@@ -75,11 +75,12 @@ fn place(root: &Path, session: Option<&str>) -> Where {
     }
 }
 
-/// Record a new item in the repository at `root`. `force` records it even
+/// Record a new item in the repository at `root` (`by` decides where it is shared). `force` records it even
 /// when one with the same kind and title exists.
 pub fn create(
     h: &History,
     root: &Path,
+    by: By,
     n: &NewItem,
     session: Option<&str>,
     force: bool,
@@ -144,7 +145,7 @@ pub fn create(
     let id = h
         .create(&repo, &draft, &place(root, session), now)
         .map_err(|e| e.to_string())?;
-    share(h, root, id);
+    share(h, root, by, id);
     Ok(Recorded::Created(h.get(id).ok_or("item vanished")?))
 }
 
@@ -153,6 +154,7 @@ pub fn create(
 pub fn update(
     h: &History,
     root: &Path,
+    by: By,
     target: &str,
     status: Option<&str>,
     note: &str,
@@ -191,6 +193,6 @@ pub fn update(
         now,
     )
     .map_err(|e| e.to_string())?;
-    share(h, root, it.id);
+    share(h, root, by, it.id);
     h.get(it.id).ok_or_else(|| "item vanished".into())
 }

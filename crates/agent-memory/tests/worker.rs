@@ -8,7 +8,7 @@ use agent_memory::memory::history::{History, ItemDraft, Where};
 use agent_memory::memory::store::{
     now_ms, MemoryKind, Observation, ObservationDraft, Prompt, RawEvent, Store, SummaryDraft,
 };
-use agent_memory::memory::team::TeamFiles;
+use agent_memory::memory::team::{By, TeamFiles};
 use agent_memory::memory::transcript::read_assistant_text;
 use agent_memory::worker::compressor::{CompressError, Compressor, ObserveResult};
 use agent_memory::worker::ingest::Ingest;
@@ -321,14 +321,14 @@ fn history_items_steps_git_merge_and_team_files() {
     // team files: one per item and step; another person merges them; newer version wins
     let team = TeamFiles::new(&root);
     team.init().unwrap();
-    assert_eq!(team.export_from(&h, &id, None), 2);
-    assert_eq!(team.export_from(&h, &id, None), 0);
+    assert_eq!(team.export_from(&h, &id, None, By::Person), 2);
+    assert_eq!(team.export_from(&h, &id, None, By::Person), 0);
     let bob = store();
     let hb = History::new(&bob.db);
     assert_eq!(team.import_into(&hb, &id), 2);
     assert_eq!(hb.list(&id, None, None, None, None, 30).len(), 2);
     assert!(s.forget(MemoryKind::Item, b, now_ms()));
-    team.export_from(&h, &id, Some(&[b]));
+    team.export_from(&h, &id, Some(&[b]), By::Person);
     team.import_into(&hb, &id);
     assert_eq!(hb.list(&id, None, None, None, None, 30).len(), 1); // the deletion reached Bob
                                                                    // Bob's older copy with a later clock must not overwrite
@@ -847,4 +847,107 @@ fn people_and_agents_record_history_by_hand() {
             &json!({ "kind": "bug", "title": "t", "details": { "reasons": "r" } })
         )
         .is_err());
+}
+
+#[test]
+fn agent_items_wait_in_the_inbox_for_review() {
+    use agent_memory::memory::history::{History, ItemDraft, Where};
+    let root = temp().join("app");
+    std::fs::create_dir_all(root.join(".agentmem")).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(
+        root.join(".agentmem/config.json"),
+        r#"{ "team": { "review": true, "maxText": 300 } }"#,
+    )
+    .unwrap();
+    let home = temp();
+    let db = home.join("agent-memory.db");
+    let store = Store::open(&db).unwrap();
+    let h = History::new(&store.db);
+    let repo = agent_memory::code::git::repo_id(&root);
+    let draft = |kind: &str, title: &str, summary: &str| ItemDraft {
+        kind: kind.into(),
+        title: title.into(),
+        status: String::new(),
+        summary: summary.into(),
+        feature: None,
+        details: json!({}),
+        files: vec![],
+    };
+    let w = Where::default();
+    let a = h
+        .create(
+            &repo,
+            &draft("bug", "Receipt total off by one", &"x".repeat(1000)),
+            &w,
+            1,
+        )
+        .unwrap();
+    let b = h
+        .create(&repo, &draft("decision", "Use integer money", ""), &w, 2)
+        .unwrap();
+    let team = TeamFiles::new(&root);
+    assert!(team.review && team.max_text == 300);
+    // an agent's items wait; a person's go straight to history
+    assert_eq!(team.export_from(&h, &repo, Some(&[a]), By::Agent), 1);
+    assert_eq!(team.export_from(&h, &repo, Some(&[b]), By::Person), 1);
+    assert_eq!(
+        team.read_items().len(),
+        1,
+        "teammates only read accepted items"
+    );
+    let pending = team.pending();
+    assert_eq!(pending.len(), 1);
+    assert!(!pending[0].update);
+    assert_eq!(
+        pending[0].record.summary.chars().count(),
+        300,
+        "long text is cut"
+    );
+    // an agent re-writing an accepted item unchanged adds nothing to review
+    assert_eq!(team.export_from(&h, &repo, Some(&[b]), By::Agent), 0);
+    assert_eq!(team.pending().len(), 1);
+    // a duplicate by title is pointed out
+    let c = h
+        .create(&repo, &draft("decision", "use  integer money", ""), &w, 3)
+        .unwrap();
+    team.export_from(&h, &repo, Some(&[c]), By::Agent);
+    let dup = team
+        .pending()
+        .into_iter()
+        .find(|p| p.record.kind == "decision")
+        .unwrap();
+    assert_eq!(dup.same_as.as_deref(), Some(h.get(b).unwrap().uid.as_str()));
+
+    // the CLI: list, accept one, reject the duplicate
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_agent-memory"))
+            .args(args)
+            .current_dir(&root)
+            .env("AGENT_MEMORY_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let list = run(&["review"]);
+    assert!(
+        list.contains("Receipt total off by one") && list.contains("same title as"),
+        "{list}"
+    );
+    let a_uid = h.get(a).unwrap().uid;
+    let c_uid = h.get(c).unwrap().uid;
+    assert!(run(&["review", "accept", &a_uid[..12]]).contains("accepted 1"));
+    assert!(run(&["review", "reject", &c_uid]).contains("rejected 1"));
+    assert!(team.pending().is_empty());
+    assert_eq!(team.read_items().len(), 2);
+    assert!(
+        h.get(c).unwrap().deleted_at.is_some(),
+        "a rejected new item is forgotten here"
+    );
+    assert!(run(&["review"]).contains("inbox is empty"));
 }
