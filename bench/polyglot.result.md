@@ -1,0 +1,28 @@
+# Go and Python on public repositories (2026-12-11)
+
+`agent-memory index` from scratch (no parse cache), release build, 2-core Linux machine.
+
+| Repository | Language | Files | Symbols | Routes | Index time |
+|---|---|---|---|---|---|
+| [go-shiori/shiori](https://github.com/go-shiori/shiori) | Go (+ a TS client) | 213 | 2,742 | 49 | 1.4 s |
+| [fastapi/full-stack-fastapi-template](https://github.com/fastapi/full-stack-fastapi-template) | Python + TS | 151 | 935 | 23 | 0.3 s |
+| [saleor/saleor](https://github.com/saleor/saleor) | Python (Django, GraphQL) | 2,905 | 29,999 | 5 | 14–22 s |
+
+Import linking:
+
+| | Linked |
+|---|---|
+| shiori: imports of the module's own packages | 194 / 194 |
+| saleor: relative imports (`from ..core import x`) | 24,616 / 24,625 (the rest point into skipped `migrations/`) |
+| saleor: absolute imports of `saleor.*` | 86 / 87 |
+
+Examples:
+
+- shiori `agent-memory where update bookmark` → `BookmarksDomain.UpdateBookmark` first (68 ms).
+- shiori `agent-memory impact UpdateBookmark` → 3 handlers, 4 routes (`PUT /api/v1/bookmarks/{id}`, …) through `ToHTTPHandler(deps, api_v1.HandleUpdateBookmark, …)`, and `internal/domains/bookmarks_test.go`.
+- saleor `agent-memory where complete checkout` → `CheckoutComplete` (205 ms).
+- fastapi template `agent-memory where create item` → `ItemCreate`, `crud.create_item`, the `create_item` route handler.
+
+Found and fixed during the pilot: `@mock.patch("pkg.name")` was read as a `PATCH` route (1,090 false routes in saleor); a route path must now start with `/`.
+
+Known limits: GraphQL resolvers are not routes yet (see the API-contract step); calls are linked by name, so a function and a method with the same name in one file can be confused.

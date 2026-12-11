@@ -76,9 +76,13 @@ Besides observations, the compressor keeps **items** for each repository (identi
 
 agent-memory also keeps an index of the code itself, so Claude can find existing code instead of grepping file by file (and rewriting what already exists).
 
-- Parses TypeScript, TSX and JavaScript with tree-sitter (native, on all cores).
-- Records functions, classes, methods, components, types, routes (Express-style and Nest decorators), event emit/listen by name, tests, imports, calls, `new` and JSX renders.
-- Links imports to files (relative paths, `tsconfig` path aliases) and calls to definitions.
+- Parses **TypeScript, TSX, JavaScript, Go and Python** with tree-sitter (native, on all cores).
+- Records functions, classes, methods, components, types, routes, event emit/listen by name, tests, imports, calls, `new` and JSX renders.
+  - TS/JS: Express-style routes and Nest decorators; Jest/Vitest/Mocha tests.
+  - Go: structs, interfaces, methods as `Type.Method`; routes of net/http (`"POST /x"` patterns too), gin, echo, chi, fiber and gorilla/mux, with `Group` prefixes and handlers inside wrappers; `TestX` and `t.Run` subtests.
+  - Python: classes, methods, docstrings; FastAPI and Flask routes (with `APIRouter(prefix=…)` / `Blueprint(url_prefix=…)`), Django `path()`; pytest `test_*` and `Test*` classes.
+- Links imports to files and calls to definitions: relative paths and `tsconfig` aliases (TS/JS); package paths of your module, whatever folder it lives in (Go: a package is a folder); absolute and relative modules and packages (Python, also from a sub-folder such as `backend/`).
+- Skips vendored, generated and virtualenv code (`vendor/`, `.venv/`, `*.pb.go`, `*_pb2.py`, migrations, …).
 - Incremental: only files whose content changed are parsed again.
 - MCP tools: `where_is` (find code by words; camelCase is split, Vietnamese accents are ignored) and `symbol_info` (definition, members, what it uses, who uses it).
 

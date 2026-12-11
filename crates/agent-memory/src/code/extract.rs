@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
 /// Bump when the output changes: indexes and cached parses are rebuilt.
-pub const EXTRACT_VERSION: u32 = 1002;
+pub const EXTRACT_VERSION: u32 = 1005;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
@@ -36,7 +36,7 @@ pub struct Extraction {
     pub edges: Vec<Edge>,
 }
 
-const EMIT: &[&str] = &[
+pub(crate) const EMIT: &[&str] = &[
     "emit",
     "emitAsync",
     "publish",
@@ -45,7 +45,7 @@ const EMIT: &[&str] = &[
     "broadcast",
     "fire",
 ];
-const LISTEN: &[&str] = &[
+pub(crate) const LISTEN: &[&str] = &[
     "on",
     "once",
     "addListener",
@@ -749,6 +749,16 @@ pub fn extract(tree: &Tree, src: &[u8]) -> Extraction {
     }
 }
 
+/// The extractor for a language.
+pub fn extract_for(lang: super::languages::Lang, tree: &Tree, src: &[u8]) -> Extraction {
+    use super::languages::Lang;
+    match lang {
+        Lang::Go => super::extract_go::extract_go(tree, src),
+        Lang::Python => super::extract_py::extract_py(tree, src),
+        _ => extract(tree, src),
+    }
+}
+
 /// True for files that hold tests.
 pub fn is_test_path(path: &str) -> bool {
     let dirs = path.split('/').collect::<Vec<_>>();
@@ -765,7 +775,10 @@ pub fn is_test_path(path: &str) -> bool {
             )
         })
     });
-    in_test_dir || test_file
+    let go_or_py = file.ends_with("_test.go")
+        || (file.ends_with(".py")
+            && (file.starts_with("test_") || file.ends_with("_test.py") || file == "conftest.py"));
+    in_test_dir || test_file || go_or_py
 }
 
 #[cfg(test)]

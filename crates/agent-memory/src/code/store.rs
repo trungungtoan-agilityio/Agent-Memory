@@ -364,6 +364,91 @@ impl CodeIndex {
             }
             None
         };
+        // Go and Python: every path suffix → files (Python) or package folders (Go)
+        let mut py_suffix: HashMap<String, Vec<(usize, i64)>> = HashMap::new();
+        let mut go_dirs: HashMap<String, Vec<i64>> = HashMap::new();
+        for (id, p) in &files {
+            if p.ends_with(".py") || p.ends_with(".pyi") {
+                let segs: Vec<&str> = p.split('/').collect();
+                for k in 0..segs.len() {
+                    py_suffix
+                        .entry(segs[k..].join("/"))
+                        .or_default()
+                        .push((segs.len(), *id));
+                }
+            } else if p.ends_with(".go") && !p.ends_with("_test.go") {
+                go_dirs.entry(dirname(p).to_string()).or_default().push(*id);
+            }
+        }
+        let mut go_suffix: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+        for dir in go_dirs.keys() {
+            let segs: Vec<&str> = dir.split('/').filter(|x| !x.is_empty()).collect();
+            for k in 0..segs.len() {
+                go_suffix
+                    .entry(segs[k..].join("/"))
+                    .or_default()
+                    .push((segs.len(), dir.clone()));
+            }
+        }
+        let shortest = |v: Option<&Vec<(usize, i64)>>| v.and_then(|v| v.iter().min().map(|x| x.1));
+        let py_module = |base: &str| -> Option<i64> {
+            shortest(py_suffix.get(&format!("{base}.py")))
+                .or_else(|| shortest(py_suffix.get(&format!("{base}.pyi"))))
+                .or_else(|| shortest(py_suffix.get(&format!("{base}/__init__.py"))))
+        };
+        // all files a module spec stands for (a Go package is a folder)
+        let resolve_any =
+            |from: &str, spec: &str, target: &str| -> Vec<i64> {
+                if from.ends_with(".go") {
+                    let segs: Vec<&str> = spec.split('/').collect();
+                    for k in 0..segs.len() {
+                        let suffix = segs[k..].join("/");
+                        // a bare one-word suffix (`fmt`) only matches a folder of that exact path
+                        let dirs: Vec<&String> = go_suffix
+                            .get(&suffix)
+                            .map(|v| {
+                                let mut v: Vec<&(usize, String)> = v.iter().collect();
+                                v.sort();
+                                v.into_iter().map(|x| &x.1).collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|d| segs.len() - k >= 2 || d.as_str() == suffix)
+                            .collect();
+                        if let Some(d) = dirs.first() {
+                            return go_dirs.get(d.as_str()).cloned().unwrap_or_default();
+                        }
+                    }
+                    return Vec::new();
+                }
+                if from.ends_with(".py") || from.ends_with(".pyi") {
+                    let base = match spec.strip_prefix("py:") {
+                        Some(abs) => abs.to_string(),
+                        None => normalize_posix(&format!("{}/{}", dirname(from), spec)),
+                    };
+                    let base = base.strip_suffix("/__init__").unwrap_or(&base).to_string();
+                    let mut out: Vec<i64> = Vec::new();
+                    if spec.starts_with("py:") {
+                        out.extend(py_module(&base));
+                    } else {
+                        out.extend(by_path.get(format!("{base}.py").as_str()).copied().or_else(
+                            || by_path.get(format!("{base}/__init__.py").as_str()).copied(),
+                        ));
+                    }
+                    // `from app.services import receipt`: a submodule
+                    if target != "*" {
+                        let sub = format!("{base}/{target}");
+                        let hit = if spec.starts_with("py:") {
+                            py_module(&sub)
+                        } else {
+                            by_path.get(format!("{sub}.py").as_str()).copied()
+                        };
+                        out.extend(hit);
+                    }
+                    return out;
+                }
+                resolve_module(from, spec).into_iter().collect()
+            };
         let edges: Vec<(i64, i64, String, String, Option<String>)> = {
             let mut st = self.db.prepare("SELECT id, file_id, kind, target, module FROM edges WHERE kind NOT IN ('emit','listen')")?;
             let rows = st.query_map([], |r| {
@@ -382,15 +467,25 @@ impl CodeIndex {
                 let (Some(module), true) = (module, kind == "import") else {
                     continue;
                 };
-                let fid = path_of.get(file_id).and_then(|p| resolve_module(p, module));
+                let fids = path_of
+                    .get(file_id)
+                    .map(|p| resolve_any(p, module, target))
+                    .unwrap_or_default();
                 let mut sid = None;
-                if let Some(fid) = fid {
-                    imports_of.entry(*file_id).or_default().insert(fid);
+                let mut fid = fids.first().copied();
+                if !fids.is_empty() {
+                    imports_of
+                        .entry(*file_id)
+                        .or_default()
+                        .extend(fids.iter().copied());
                     if target != "*" && target != "default" {
-                        sid = by_name
+                        if let Some(s) = by_name
                             .get(target)
-                            .and_then(|v| v.iter().find(|s| s.file_id == fid))
-                            .map(|s| s.id);
+                            .and_then(|v| v.iter().find(|s| fids.contains(&s.file_id)))
+                        {
+                            sid = Some(s.id);
+                            fid = Some(s.file_id);
+                        }
                     }
                     resolved += 1;
                 }
