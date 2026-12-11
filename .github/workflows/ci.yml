@@ -1,12 +1,15 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/**"]
   pull_request:
+permissions:
+  contents: write
 jobs:
   rust:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
@@ -17,4 +20,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --release --all-targets -- -D warnings
-      - run: cargo test --release
+      - name: cargo test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release 2>&1 | tee test.log
+      - name: Keep the test log of a failed run (branch ci-logs/<os>)
+        if: failure() && github.event_name == 'push'
+        shell: bash
+        run: |
+          git config user.name ci && git config user.email ci@users.noreply.github.com
+          cp test.log /tmp/test.log
+          git checkout --orphan "ci-logs/${{ matrix.os }}"
+          git rm -rfq . >/dev/null
+          cp /tmp/test.log test.log
+          git add test.log && git commit -qm "test log ${{ github.sha }}"
+          git push -f origin "HEAD:refs/heads/ci-logs/${{ matrix.os }}"
