@@ -7,9 +7,9 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 /// A fake API: answers each request with the next scripted (status, body); records requests.
-fn fake_api(
-    script: Vec<(u16, Value)>,
-) -> (String, Arc<Mutex<Vec<(Vec<(String, String)>, Value)>>>) {
+type Seen = Arc<Mutex<Vec<(Vec<(String, String)>, Value)>>>;
+
+fn fake_api(script: Vec<(u16, Value)>) -> (String, Seen) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let port = server.server_addr().to_ip().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
