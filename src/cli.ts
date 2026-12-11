@@ -37,7 +37,8 @@ Usage:
   agent-memory impact <name|path>     what a change to this can break, and tests to run
   agent-memory history [feature|decision|bug] [words…]   features, decisions and bugs of this repository
   agent-memory sync                   read new commits of the default branch (merged features, fixed bugs)
-  agent-memory export [dir]           write FEATURES.md, DECISIONS.md, BUGS.md (default: <repo>/.agentmem/history)
+  agent-memory export [dir]           write FEATURES.md, DECISIONS.md, BUGS.md (default: <repo>/.agentmem/docs)
+  agent-memory team init|sync        share glossary, feature names and history in <repo>/.agentmem (commit it)
   agent-memory map [--label] [--all]  list features; --label names them with Claude (+ glossary)
   agent-memory feature <words…>       the feature these words are about (Vietnamese works)
   agent-memory glossary [term = code words, …]   list or add glossary entries
@@ -64,6 +65,7 @@ async function runWorker(): Promise<void> {
     import("./history/history.js"),
     import("./history/git-sync.js"),
   ]);
+  const { TeamFiles } = await import("./history/team.js");
   const settings = loadSettings();
   const home = ensureHome();
   const store = await openStore();
@@ -85,6 +87,11 @@ async function runWorker(): Promise<void> {
   const processor = new Processor(store, new ClaudeCompressor(settings), settings, logger, {
     place: (s) => (s.root && s.repo_id ? { repoId: s.repo_id, root: s.root, branch: git.currentBranch(s.root), commit: git.headCommit(s.root) } : null),
     featureOf: (root, files) => registry.get(root)?.featureOf(files) ?? null,
+    // team mode: every new or changed item is written to <repo>/.agentmem/history
+    saved: (place, ids) => {
+      const team = new TeamFiles(place.root);
+      if (team.enabled()) team.exportFrom(new History(store.db), place.repoId, ids);
+    },
   });
   const history = new History(store.db);
   const lastSync = new Map<string, number>();
@@ -96,7 +103,14 @@ async function runWorker(): Promise<void> {
       lastSync.set(root, Date.now());
       setImmediate(() => {
         try {
+          const team = new TeamFiles(root);
+          const id = git.repoId(root);
+          if (team.enabled()) {
+            const n = team.importInto(history, id); // what teammates committed
+            if (n) logger.info(`team ${root}: ${n} items read from .agentmem`);
+          }
           const r = syncRepo(history, root);
+          if (team.enabled() && r.changed.length) team.exportFrom(history, id, r.changed);
           if (r.added) logger.info(`git sync ${root}: ${r.added} commits, ${r.merged} items merged/fixed`);
         } catch (err) {
           logger.error(`git sync ${root}: ${(err as Error).message}`);
@@ -280,7 +294,7 @@ async function main(argv: string[]): Promise<void> {
         const r = syncRepo(history, root);
         console.log(`${r.added} new commits, ${r.merged} items marked merged/fixed`);
       } else if (cmd === "export") {
-        const dir = rest[0] ?? join(root, ".agentmem", "history");
+        const dir = rest[0] ?? join(root, ".agentmem", "docs");
         const { mkdirSync } = await import("node:fs");
         mkdirSync(dir, { recursive: true });
         for (const [name, body] of Object.entries(exportMarkdown(history, id))) writeFileSync(join(dir, name), body);
@@ -288,6 +302,46 @@ async function main(argv: string[]): Promise<void> {
       } else {
         const kind = (ITEM_KINDS as readonly string[]).includes(rest[0] ?? "") ? (rest.shift() as (typeof ITEM_KINDS)[number]) : undefined;
         console.log(formatItems(history.list({ repoId: id, kind, query: rest.join(" ") || undefined }), history, true));
+      }
+      return store.close();
+    }
+    case "team": {
+      const [{ History }, { TeamFiles }, { syncRepo }, git, { CodeService }] = await Promise.all([
+        import("./history/history.js"),
+        import("./history/team.js"),
+        import("./history/git-sync.js"),
+        import("./code/git.js"),
+        import("./code/service.js"),
+      ]);
+      const root = git.gitTopLevel(process.cwd());
+      if (!root) throw new Error("not inside a git working tree");
+      const team = new TeamFiles(root);
+      const store = await openStore();
+      const history = new History(store.db);
+      const id = git.repoId(root);
+      if (rest[0] === "init") {
+        const personal = new CodeService(root); // its glossary file is the personal one until .agentmem exists
+        const entries = personal.glossary.all();
+        const labels = Object.fromEntries(
+          personal.features().filter((f) => f.labeled_at != null).map((f) => [f.key, { name: f.name, aliases: f.aliases, summary: f.summary }]),
+        );
+        team.init();
+        const { Glossary } = await import("./code/glossary.js");
+        const shared = new Glossary(join(team.dir, "glossary.yml"));
+        shared.add(entries);
+        if (!entries.length) shared.save();
+        if (Object.keys(labels).length) team.writeFeatures(labels);
+        const n = team.exportFrom(history, id);
+        personal.close();
+        console.log(`created ${team.dir}: ${entries.length} glossary entries, ${Object.keys(labels).length} feature names, ${n} history items. Commit it.`);
+      } else if (rest[0] === "sync") {
+        if (!team.enabled()) throw new Error("no .agentmem folder here; run: agent-memory team init");
+        const read = team.importInto(history, id);
+        const r = syncRepo(history, root);
+        const written = team.exportFrom(history, id);
+        console.log(`read ${read} items, ${r.added} new commits (${r.merged} merged/fixed), wrote ${written} items`);
+      } else {
+        throw new Error("usage: agent-memory team init|sync");
       }
       return store.close();
     }

@@ -41,7 +41,7 @@ export function readCommits(root: string, sinceMs: number, max = 500): CommitInf
 }
 
 /** Read new commits of a working tree's default branch into the history (first run: last 90 days). */
-export function syncRepo(history: History, root: string): { added: number; merged: number } {
+export function syncRepo(history: History, root: string): { added: number; merged: number; changed: number[] } {
   const id = repoId(root);
   const since = history.lastCommitAt(id) || Date.now() - 90 * 86_400_000;
   return history.addCommits(id, readCommits(root, since));

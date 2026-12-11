@@ -23,9 +23,9 @@
 - [x] PR 4: worker dùng chung cho mọi cửa sổ/worktree, cache parse theo nội dung, theo dõi file, `claim` / `who_is_working`, cảnh báo khi phiên khác đang sửa cùng file
 - [x] PR 5: lịch sử Feature / Decision / Bug (trạng thái + các bước), đọc transcript, branch & commit, đồng bộ commit đã merge, `history`, `find_feature` kèm lịch sử, `export`
 
-## Cho team (bước tiếp theo)
+## Cho team
 
-- [ ] Chuyển glossary + lịch sử sang `.agentmem/` trong repo, gộp khi nhiều người cùng ghi (tránh conflict)
+- [x] Chia sẻ cho team trong `.agentmem/`: glossary, tên feature, lịch sử (mỗi item/bước một file, bản mới hơn thắng, không ghi đè bản mới hơn)
 - [ ] Đọc PR đã merge qua GitHub API (khi merge bằng nút trên web và chưa fetch)
 
 ## Ý tưởng tiếp theo (chưa làm)

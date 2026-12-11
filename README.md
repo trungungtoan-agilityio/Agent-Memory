@@ -21,6 +21,22 @@ Claude Code ──hooks──▶ worker (127.0.0.1) ──▶ SQLite + FTS5 ◀�
 
 Claude can look further back on its own with the MCP tools `search`, `timeline`, `get_observations` and `recent_sessions`.
 
+## Team: shared memory in the repository (`.agentmem/`)
+
+`agent-memory team init` creates `<repo>/.agentmem/`; commit it. From then on, on every machine:
+
+| File | What | Who writes it |
+|---|---|---|
+| `glossary.yml` | `phiếu thu: receipt` — words people use → words in the code | anyone, Claude (`glossary` tool), `map --label` |
+| `features.json` | name, other names, summary of each code-map feature; wins over generated names | anyone, `map --label` |
+| `history/<id>/item.json` | one feature, decision or bug | the worker, when an item is created or changes |
+| `history/<id>/steps/<id>.json` | each step of it | the worker |
+
+- One file per item and per step, so work on different branches adds different files and rarely conflicts; the history travels with the branch and is reviewed in its pull request.
+- At session start the worker reads what teammates committed into the local database (newer item wins, steps are merged), then syncs git; a newer `item.json` on disk is never overwritten.
+- `agent-memory team sync` does the same by hand and writes every item.
+- The code index itself is not shared: each machine builds it (fast, from the parse cache).
+
 ## History: features, decisions, bugs
 
 Besides observations, the compressor keeps **items** for each repository (identified by its origin URL, so a team can share them later):
@@ -36,7 +52,7 @@ Besides observations, the compressor keeps **items** for each repository (identi
 - Observations carry the **branch and commit** they were made on.
 - **Git sync** (at session start, or `agent-memory sync`): new commits of the default branch are stored; a merge or squash commit that names a branch marks that branch's features *merged* and its bugs *fixed*.
 - MCP `history` (filter by kind, status, feature, words); `find_feature` also shows the history of the features it finds.
-- `agent-memory export [dir]` writes FEATURES.md, DECISIONS.md and BUGS.md (default `.agentmem/history/`) to commit for the team.
+- `agent-memory export [dir]` writes FEATURES.md, DECISIONS.md and BUGS.md (default `.agentmem/docs/`) to commit for the team.
 
 ## Code map (index)
 

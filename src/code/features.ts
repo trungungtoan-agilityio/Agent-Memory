@@ -130,7 +130,10 @@ export function titleOf(key: string): string {
 }
 
 /** Recompute feature membership; names and aliases from earlier labelling are kept. */
-export function rebuildFeatures(index: CodeIndex): { features: number } {
+export function rebuildFeatures(
+  index: CodeIndex,
+  labels: Record<string, { name: string; aliases: string[]; summary: string }> = {},
+): { features: number } {
   const files = index.db.prepare("SELECT id, path FROM files").all() as unknown as { id: number; path: string }[];
   const idOf = new Map(files.map((f) => [f.path, f.id]));
   const groups = groupFiles(files.map((f) => f.path));
@@ -148,6 +151,9 @@ export function rebuildFeatures(index: CodeIndex): { features: number } {
     }
     db.exec("DELETE FROM features WHERE id NOT IN (SELECT DISTINCT feature_id FROM feature_files)");
     index.setMeta("features_version", FEATURES_VERSION);
+    // names the team agreed on (.agentmem/features.json) win over generated ones
+    const label = db.prepare("UPDATE features SET name = ?, aliases = ?, summary = ?, labeled_at = COALESCE(labeled_at, ?) WHERE key = ?");
+    for (const [key, l] of Object.entries(labels)) label.run(l.name, JSON.stringify(l.aliases), l.summary, Date.now(), key);
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");

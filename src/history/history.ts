@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { toFtsQuery } from "../db/store.js";
 
@@ -41,6 +42,8 @@ export interface ItemDraft {
 
 export interface Item extends Omit<ItemDraft, "details" | "files"> {
   id: number;
+  /** Stable id shared across machines (file name in .agentmem/). */
+  uid: string;
   repo_id: string;
   details: ItemDetails;
   files: string[];
@@ -52,6 +55,7 @@ export interface Item extends Omit<ItemDraft, "details" | "files"> {
 
 export interface ItemEvent {
   id: number;
+  uid: string;
   item_id: number;
   at: number;
   status: string | null;
@@ -89,6 +93,7 @@ const json = <T>(v: unknown, d: T): T => {
 function toItem(r: Row): Item {
   return {
     id: Number(r.id),
+    uid: String(r.uid ?? ""),
     repo_id: String(r.repo_id),
     kind: String(r.kind) as ItemKind,
     title: String(r.title),
@@ -104,6 +109,11 @@ function toItem(r: Row): Item {
   };
 }
 
+/** Sortable unique id: time, then randomness. */
+export function newUid(now = Date.now()): string {
+  return `${now.toString(36).padStart(9, "0")}${randomBytes(5).toString("hex")}`;
+}
+
 export function validStatus(kind: ItemKind, status: string): string {
   return STATUSES[kind].includes(status) ? status : STATUSES[kind][0]!;
 }
@@ -111,10 +121,10 @@ export function validStatus(kind: ItemKind, status: string): string {
 export class History {
   constructor(private readonly db: DatabaseSync) {}
 
-  private event(itemId: number, status: string | null, note: string, where: Where, now: number): void {
+  private event(itemId: number, status: string | null, note: string, where: Where, now: number, uid = newUid(now)): void {
     this.db
-      .prepare("INSERT INTO item_events (item_id, at, status, note, session_id, branch, commit_sha) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(itemId, now, status, note, where.sessionId ?? null, where.branch ?? null, where.commit ?? null);
+      .prepare("INSERT OR IGNORE INTO item_events (item_id, at, status, note, session_id, branch, commit_sha, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(itemId, now, status, note, where.sessionId ?? null, where.branch ?? null, where.commit ?? null, uid);
   }
 
   create(repoId: string, d: ItemDraft, where: Where = {}, now = Date.now()): number {
@@ -123,14 +133,56 @@ export class History {
     const id = Number(
       this.db
         .prepare(
-          `INSERT INTO items (repo_id, kind, title, status, feature, summary, details, files, branch, commits, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO items (repo_id, kind, title, status, feature, summary, details, files, branch, commits, created_at, updated_at, uid)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(repoId, d.kind, d.title, status, d.feature, d.summary, JSON.stringify(d.details), JSON.stringify(d.files), where.branch ?? null, JSON.stringify(commits), now, now)
+        .run(repoId, d.kind, d.title, status, d.feature, d.summary, JSON.stringify(d.details), JSON.stringify(d.files), where.branch ?? null, JSON.stringify(commits), now, now, newUid(now))
         .lastInsertRowid,
     );
     this.event(id, status, d.summary || "created", where, now);
     return id;
+  }
+
+  byUid(uid: string): Item | undefined {
+    const r = this.db.prepare("SELECT * FROM items WHERE uid = ?").get(uid) as Row | undefined;
+    return r ? toItem(r) : undefined;
+  }
+
+  /**
+   * Bring in an item shared by someone else. The newer side wins for the
+   * item's fields; steps are merged by their ids. Returns true when anything changed.
+   */
+  importRecord(repoId: string, rec: ItemRecord): boolean {
+    const kind = (ITEM_KINDS as readonly string[]).includes(rec.kind) ? rec.kind : null;
+    if (!rec.uid || !kind || !rec.title) return false;
+    const updated = Date.parse(rec.updated_at) || Date.now();
+    const created = Date.parse(rec.created_at) || updated;
+    let item = this.byUid(rec.uid);
+    let changed = false;
+    const fields = [rec.title, validStatus(kind, rec.status), rec.feature ?? null, rec.summary ?? "", JSON.stringify(rec.details ?? {}), JSON.stringify(rec.files ?? []), rec.branch ?? null, JSON.stringify(rec.commits ?? [])] as const;
+    if (!item) {
+      this.db
+        .prepare(
+          `INSERT INTO items (repo_id, kind, title, status, feature, summary, details, files, branch, commits, created_at, updated_at, uid)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(repoId, kind, ...fields, created, updated, rec.uid);
+      item = this.byUid(rec.uid)!;
+      changed = true;
+    } else if (updated > item.updated_at) {
+      this.db
+        .prepare("UPDATE items SET title = ?, status = ?, feature = ?, summary = ?, details = ?, files = ?, branch = ?, commits = ?, updated_at = ? WHERE id = ?")
+        .run(...fields, updated, item.id);
+      changed = true;
+    }
+    for (const s of rec.steps ?? []) {
+      if (!s.uid) continue;
+      const before = this.db.prepare("SELECT 1 FROM item_events WHERE uid = ?").get(s.uid);
+      if (before) continue;
+      this.event(item.id, s.status, s.note ?? "", { branch: s.branch, commit: s.commit }, Date.parse(s.at) || updated, s.uid);
+      changed = true;
+    }
+    return changed;
   }
 
   get(id: number): Item | undefined {
@@ -197,7 +249,8 @@ export class History {
    * Store new commits of the default branch. A merge or squash commit that
    * names a branch marks that branch's features merged and its bugs fixed.
    */
-  addCommits(repoId: string, commits: CommitInfo[], now = Date.now()): { added: number; merged: number } {
+  addCommits(repoId: string, commits: CommitInfo[], now = Date.now()): { added: number; merged: number; changed: number[] } {
+    const changed: number[] = [];
     const ins = this.db.prepare(
       "INSERT OR IGNORE INTO commits (repo_id, sha, subject, author, at, merged_branch, pr, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     );
@@ -217,9 +270,10 @@ export class History {
         const status = it.kind === "feature" ? "merged" : it.kind === "bug" ? "fixed" : it.status;
         this.update(it.id, { status, note: `merged: ${c.subject}${c.pr ? ` (#${c.pr})` : ""}` }, { commit: c.sha }, now);
         merged++;
+        changed.push(it.id);
       }
     }
-    return { added, merged };
+    return { added, merged, changed };
   }
 
   commitsTouching(repoId: string, files: string[], limit = 10): { sha: string; subject: string; at: number; pr: number | null }[] {
@@ -230,6 +284,59 @@ export class History {
     const set = new Set(files);
     return rows.filter((r) => json<string[]>(r.files, []).some((f) => set.has(f))).slice(0, limit).map(({ files: _f, ...r }) => r);
   }
+}
+
+// ---- sharing as files ------------------------------------------------------------
+
+/** An item and its steps as stored in .agentmem/ (no local ids). */
+export interface ItemRecord {
+  uid: string;
+  kind: ItemKind;
+  title: string;
+  status: string;
+  feature: string | null;
+  summary: string;
+  details: ItemDetails;
+  files: string[];
+  branch: string | null;
+  commits: string[];
+  created_at: string;
+  updated_at: string;
+  steps: StepRecord[];
+}
+
+export interface StepRecord {
+  uid: string;
+  at: string;
+  status: string | null;
+  note: string;
+  branch: string | null;
+  commit: string | null;
+}
+
+export function toRecord(history: History, item: Item): ItemRecord {
+  return {
+    uid: item.uid,
+    kind: item.kind,
+    title: item.title,
+    status: item.status,
+    feature: item.feature,
+    summary: item.summary,
+    details: item.details,
+    files: item.files,
+    branch: item.branch,
+    commits: item.commits,
+    created_at: new Date(item.created_at).toISOString(),
+    updated_at: new Date(item.updated_at).toISOString(),
+    steps: history.steps(item.id).map((s) => ({
+      uid: s.uid,
+      at: new Date(s.at).toISOString(),
+      status: s.status,
+      note: s.note,
+      branch: s.branch,
+      commit: s.commit_sha,
+    })),
+  };
 }
 
 // ---- text ----------------------------------------------------------------------

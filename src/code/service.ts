@@ -1,5 +1,6 @@
 import type { SymbolKind } from "./extract.js";
 import { FEATURES_VERSION, rebuildFeatures } from "./features.js";
+import { TeamFiles } from "../history/team.js";
 import { Glossary, type GlossaryEntry } from "./glossary.js";
 import type { ParseCache } from "./cache.js";
 import { indexPath, indexRepo, repoKey, repoRoot, type IndexReport } from "./indexer.js";
@@ -88,7 +89,13 @@ export class CodeService {
     this.refreshing ??= indexRepo(this.root, this.index, onProgress, this.cache, this.maxFiles)
       .then((report) => {
         const stale = this.index.getMeta("features_version") !== FEATURES_VERSION;
-        if (report.parsed || report.removed || stale) rebuildFeatures(this.index);
+        const team = new TeamFiles(this.root);
+        const labels = team.enabled() ? team.readFeatures() : {};
+        const labelsChanged = JSON.stringify(labels) !== (this.index.getMeta("team_labels") ?? "{}");
+        if (report.parsed || report.removed || stale || labelsChanged) {
+          rebuildFeatures(this.index, labels);
+          this.index.setMeta("team_labels", JSON.stringify(labels));
+        }
         this.glossary.reload();
         return report;
       })
@@ -273,6 +280,10 @@ export class CodeService {
       for (const f of result.features) {
         update.run(f.name, JSON.stringify(f.aliases), f.summary, Date.now(), f.key);
         labeled++;
+      }
+      const team = new TeamFiles(this.root);
+      if (team.enabled() && result.features.length) {
+        team.writeFeatures(Object.fromEntries(result.features.map((f) => [f.key, { name: f.name, aliases: f.aliases, summary: f.summary }])));
       }
       glossaryAdded += this.glossary.add(result.glossary);
     }

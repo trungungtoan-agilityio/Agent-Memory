@@ -57,12 +57,12 @@ describe("git", () => {
     const commits = readCommits(root, 0);
     expect(commits.at(-1)).toMatchObject({ mergedBranch: "feat/pdf", files: ["src/receipts/pdf.ts"] });
     const r = syncRepo(h, root);
-    expect(r).toEqual({ added: 2, merged: 2 });
+    expect(r).toEqual({ added: 2, merged: 2, changed: [feat, bug] });
     expect(h.get(feat)!.status).toBe("merged");
     expect(h.get(feat)!.commits).toHaveLength(1);
     expect(h.get(bug)!.status).toBe("fixed");
     expect(h.get(other)!.status).toBe("in_progress");
-    expect(syncRepo(h, root)).toEqual({ added: 0, merged: 0 }); // nothing new
+    expect(syncRepo(h, root)).toEqual({ added: 0, merged: 0, changed: [] }); // nothing new
     expect(h.steps(feat).map((s) => s.status)).toEqual(["in_progress", "merged"]);
     expect(h.commitsTouching(id, ["src/receipts/pdf.ts"])[0]!.subject).toBe("Merge branch 'feat/pdf'");
   });
