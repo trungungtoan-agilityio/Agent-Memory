@@ -55,6 +55,7 @@
 - [x] P1.1 Go (route net/http, gin, echo, chi, fiber, mux; test `TestX`/`t.Run`; import theo package)
 - [x] P1.2 Python (FastAPI, Flask, Django `path()`; pytest; import tuyệt đối và tương đối)
 - [x] P1.3 Next.js (`PAGE /x`, route handler), request `fetch`/`axios`/`requests`/`http.Get` nối với route cùng method và path (một phần P1.6 trong một repo)
+- [x] P1.4 Dart/Flutter (widget, render trong `build()`, `GoRoute`, `dio`/`http`, `testWidgets`; bỏ qua file sinh tự động)
 
 ## Cho team
 

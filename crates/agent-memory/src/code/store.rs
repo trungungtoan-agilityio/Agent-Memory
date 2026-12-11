@@ -368,7 +368,7 @@ impl CodeIndex {
         let mut py_suffix: HashMap<String, Vec<(usize, i64)>> = HashMap::new();
         let mut go_dirs: HashMap<String, Vec<i64>> = HashMap::new();
         for (id, p) in &files {
-            if p.ends_with(".py") || p.ends_with(".pyi") {
+            if p.ends_with(".py") || p.ends_with(".pyi") || p.ends_with(".dart") {
                 let segs: Vec<&str> = p.split('/').collect();
                 for k in 0..segs.len() {
                     py_suffix
@@ -420,6 +420,17 @@ impl CodeIndex {
                         }
                     }
                     return Vec::new();
+                }
+                if from.ends_with(".dart") {
+                    // package:shop/services/x.dart → <package>/lib/services/x.dart
+                    if let Some(rest) = spec.strip_prefix("package:") {
+                        let path = rest.split_once('/').map(|(_, p)| p).unwrap_or(rest);
+                        return shortest(py_suffix.get(&format!("lib/{path}")))
+                            .into_iter()
+                            .collect();
+                    }
+                    let base = normalize_posix(&format!("{}/{}", dirname(from), spec));
+                    return by_path.get(base.as_str()).copied().into_iter().collect();
                 }
                 if from.ends_with(".py") || from.ends_with(".pyi") {
                     let base = match spec.strip_prefix("py:") {

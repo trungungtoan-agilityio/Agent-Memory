@@ -34,3 +34,13 @@ Known limits: GraphQL resolvers are not routes yet (see the API-contract step); 
 | midday (Next.js + tRPC + OpenAPI-Hono, 2,027 files, 7.9 s) | 43 | 4 | 93 |
 
 Most of midday's requests go to outside APIs (GitHub, banking providers, fonts) and are rightly left unlinked; its own API is called through tRPC and declared with `createRoute()`, which the API-contract step will read.
+
+## Dart / Flutter (P1.4)
+
+| Repository | Files | Symbols | Tests | Index time |
+|---|---|---|---|---|
+| [lichess-org/mobile](https://github.com/lichess-org/mobile) | 773 | 13,708 | 2,285 | 8.7 s |
+
+- `package:lichess_mobile/…` imports linked: 5,341 / 5,345.
+- Before skipping generated localization files (`lib/l10n/l10n_<locale>.dart`, ~50 languages × ~2,250 getters) the index had 135k symbols; after: 13.7k.
+- `agent-memory impact BoardEditorScreen` → 8 direct uses, 7 indirect, 8 test files.
