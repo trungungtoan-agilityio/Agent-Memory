@@ -538,3 +538,88 @@ fn go_and_python_are_indexed_and_linked() {
         .iter()
         .any(|h| h.path == "worker/app/services/receipt.py"));
 }
+
+#[test]
+fn web_requests_meet_backend_routes() {
+    let files: Vec<(String, String)> = [
+        ("web/next.config.mjs", "export default {};\n"),
+        (
+            "web/src/app/receipts/page.tsx",
+            "import { ReceiptList } from \"@/components/ReceiptList\";\nexport default function ReceiptsPage() { return <ReceiptList />; }\n",
+        ),
+        (
+            "web/src/app/api/upload/route.ts",
+            "export async function POST(req: Request) { return Response.json({}); }\n",
+        ),
+        (
+            "web/src/lib/api.ts",
+            "const API = process.env.NEXT_PUBLIC_API_URL;\nexport async function payReceipt(id: string) {\n  return fetch(`${API}/api/v1/receipts/${id}/pay`, { method: \"POST\" });\n}\nexport const listReceipts = () => axios.get(API + \"/api/v1/receipts\");\nexport const upload = (f: Blob) => fetch(\"/api/upload\", { method: \"POST\", body: f });\n",
+        ),
+        (
+            "api/internal/http/routes.go",
+            "package http\n\nfunc Register(r *gin.Engine, h *Handler) {\n\tv1 := r.Group(\"/api/v1\")\n\tv1.POST(\"/receipts/:id/pay\", h.PayReceipt)\n\tv1.GET(\"/receipts\", h.ListReceipts)\n}\n\nfunc (h *Handler) PayReceipt(c *gin.Context) { h.svc.MarkPaid(c.Param(\"id\")) }\nfunc (h *Handler) ListReceipts(c *gin.Context) {}\n",
+        ),
+        (
+            "api/internal/receipt/service.go",
+            "package receipt\n\nfunc (s *Service) MarkPaid(id string) error { return nil }\n",
+        ),
+        (
+            "qa/tests/test_receipts_api.py",
+            "def test_pay(client):\n    r = client.post(f\"/api/v1/receipts/{RID}/pay\")\n    assert r.status_code == 200\n",
+        ),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let code = service(&files);
+    let idx = &code.index;
+    assert_eq!(kinds(idx, "PAGE /receipts"), ["route"]);
+    assert_eq!(kinds(idx, "POST /api/upload"), ["route"]);
+    // the Go route is called from the web app and from the Python API test
+    let pay = &code.info("POST /api/v1/receipts/:id/pay", 30)[0];
+    let callers: Vec<String> = pay
+        .used_by
+        .iter()
+        .map(|(k, f, p, _)| format!("{p}:{k}:{f}"))
+        .collect();
+    assert!(
+        callers
+            .iter()
+            .any(|c| c.starts_with("web/src/lib/api.ts:request:payReceipt")),
+        "{callers:?}"
+    );
+    assert!(
+        callers
+            .iter()
+            .any(|c| c.starts_with("qa/tests/test_receipts_api.py:request")),
+        "{callers:?}"
+    );
+    let list = &code.info("GET /api/v1/receipts", 30)[0];
+    assert!(list
+        .used_by
+        .iter()
+        .any(|(k, f, _, _)| k == "request" && f == "listReceipts"));
+    let upload = &code.info("POST /api/upload", 30)[0];
+    assert!(upload
+        .used_by
+        .iter()
+        .any(|(k, f, _, _)| k == "request" && f == "upload"));
+    // changing the service reaches the route, the web caller and the API test
+    let r = impact_of(idx, &resolve_targets(idx, "MarkPaid"), 4);
+    let text = format_impact(&r);
+    assert!(
+        r.routes
+            .iter()
+            .any(|x| x.0 == "POST /api/v1/receipts/:id/pay"),
+        "{text}"
+    );
+    assert!(
+        r.files.contains(&"web/src/lib/api.ts".to_string()),
+        "{text}"
+    );
+    assert!(
+        r.tests
+            .contains(&"qa/tests/test_receipts_api.py".to_string()),
+        "{text}"
+    );
+}

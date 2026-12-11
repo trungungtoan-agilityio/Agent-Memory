@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
 /// Bump when the output changes: indexes and cached parses are rebuilt.
-pub const EXTRACT_VERSION: u32 = 1005;
+pub const EXTRACT_VERSION: u32 = 1006;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
@@ -202,6 +202,65 @@ impl<'a> Walker<'a> {
             }
             _ => None,
         }
+    }
+
+    /// A URL argument with substitutions as `{}`: "…", `…${x}…`, "a" + x.
+    fn url_text(&self, n: Node) -> Option<String> {
+        match n.kind() {
+            "string" => self.string_value(Some(n)),
+            "template_string" => {
+                let mut out = String::new();
+                let mut c = n.walk();
+                for part in n.children(&mut c) {
+                    match part.kind() {
+                        "string_fragment" => out.push_str(self.text(part)),
+                        "template_substitution" => out.push_str("{}"),
+                        _ => {}
+                    }
+                }
+                Some(out)
+            }
+            "binary_expression" => {
+                let l = n.child_by_field_name("left")?;
+                let r = n.child_by_field_name("right")?;
+                let side = |x: Node| self.url_text(x).unwrap_or_else(|| "{}".into());
+                Some(side(l) + &side(r))
+            }
+            _ => None,
+        }
+    }
+
+    /// `METHOD /path` of an HTTP request made here, if this call is one.
+    fn request(&self, name: &str, object: &Option<String>, args: &[Node]) -> Option<String> {
+        let url = args.first().and_then(|a| self.url_text(*a))?;
+        let path = super::api::clean_url(&url)?;
+        let global = object
+            .as_deref()
+            .is_none_or(|o| matches!(o, "window" | "globalThis" | "self"));
+        let method = if global
+            && matches!(name, "fetch" | "$fetch" | "ofetch" | "useFetch" | "useSWR")
+        {
+            let mut m = "GET".to_string();
+            if let Some(opts) = args.get(1).filter(|o| o.kind() == "object") {
+                let mut c = opts.walk();
+                for p in opts.named_children(&mut c) {
+                    if p.kind() == "pair"
+                        && p.child_by_field_name("key")
+                            .is_some_and(|k| self.text(k).trim_matches(['"', '\'']) == "method")
+                    {
+                        if let Some(v) = self.string_value(p.child_by_field_name("value")) {
+                            m = v.to_uppercase();
+                        }
+                    }
+                }
+            }
+            m
+        } else if object.is_some() && matches!(name, "get" | "post" | "put" | "patch" | "delete") {
+            name.to_uppercase()
+        } else {
+            return None;
+        };
+        Some(format!("{method} {path}"))
     }
 
     fn decorator_call(&self, d: Node) -> Option<(String, Option<String>)> {
@@ -646,7 +705,17 @@ impl<'a> Walker<'a> {
                     // routes: app.get("/x", handler)
                     if let (Some(obj), Some(path)) = (&object, &first) {
                         let last = obj.rsplit('.').next().unwrap_or(obj);
-                        if is_router(last) && HTTP.contains(&name.as_str()) && path.starts_with('/')
+                        // a route registers a handler; `api.post("/x", body)` from a client does not
+                        let handler_like = args.len() >= 2
+                            && args.last().is_some_and(|h| {
+                                is_fn_kind(h.kind())
+                                    || (last != "api"
+                                        && matches!(h.kind(), "identifier" | "member_expression"))
+                            });
+                        if is_router(last)
+                            && HTTP.contains(&name.as_str())
+                            && path.starts_with('/')
+                            && handler_like
                         {
                             let route_name = format!("{} {}", name.to_uppercase(), path);
                             let sig = first_line(self.text(node), 120);
@@ -676,6 +745,10 @@ impl<'a> Walker<'a> {
                             }
                             return;
                         }
+                    }
+                    // requests: fetch("/api/x", { method: "POST" }), axios.post(`${base}/x/${id}`)
+                    if let Some(req) = self.request(&name, &object, &args) {
+                        self.add_edge(scope, "request", &req, node, None);
                     }
                     // events
                     if object.is_some()
@@ -873,5 +946,43 @@ store.dispatch({ type: "cart/added" });
         assert!(is_test_path("src/a.spec.tsx"));
         assert!(!is_test_path("src/testing/a.ts"));
         assert!(!is_test_path("src/test.ts"));
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+    use crate::code::languages::Lang;
+
+    #[test]
+    fn client_calls_are_requests_and_registrations_are_routes() {
+        let src = r#"
+router.post("/receipts", createReceipt);
+app.get("/health", (req, res) => res.send("ok"));
+api.post("/receipts", body);
+const r = await fetch(`${BASE}/receipts/${id}?x=1`, { method: "DELETE" });
+this.http.get<Receipt[]>("/api/receipts");
+cache.get("receipts");
+"#;
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&Lang::TypeScript.grammar()).unwrap();
+        let x = extract(&p.parse(src, None).unwrap(), src.as_bytes());
+        let routes: Vec<&str> = x
+            .symbols
+            .iter()
+            .filter(|s| s.kind == "route")
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(routes, ["POST /receipts", "GET /health"]);
+        let reqs: Vec<&str> = x
+            .edges
+            .iter()
+            .filter(|e| e.kind == "request")
+            .map(|e| e.target.as_str())
+            .collect();
+        assert_eq!(
+            reqs,
+            ["POST /receipts", "DELETE /receipts/{}", "GET /api/receipts"]
+        );
     }
 }
