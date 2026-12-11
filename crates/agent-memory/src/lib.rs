@@ -10,3 +10,6 @@ pub mod code;
 pub mod config;
 pub mod hook;
 pub mod http;
+pub mod mcp;
+pub mod memory;
+pub mod worker;

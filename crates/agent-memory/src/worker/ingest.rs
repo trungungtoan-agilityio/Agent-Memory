@@ -1,0 +1,371 @@
+//! What the worker does with each hook event. A port of `src/worker/ingest.ts`.
+
+use super::processor::ProcessorHandle;
+use super::registry::{Registry, Tree};
+use crate::code::git::{current_branch, repo_id};
+use crate::code::guard::{check_edit, relative_in_root, EditInput};
+use crate::config::{is_skipped_tool, Settings};
+use crate::memory::context::{build_context, project_for};
+use crate::memory::history::History;
+use crate::memory::privacy::{clean_value, is_fully_private, strip_private};
+use crate::memory::store::{now_ms, Store};
+use crate::memory::transcript::read_assistant_text;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub struct BadPayload(pub String);
+
+struct Base {
+    session_id: String,
+    cwd: PathBuf,
+    claude_pid: Option<i64>,
+}
+
+fn base(body: &Value) -> Result<Base, BadPayload> {
+    let session_id = body
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| BadPayload("session_id is required".into()))?;
+    Ok(Base {
+        session_id: session_id.to_string(),
+        cwd: PathBuf::from(body.get("cwd").and_then(|v| v.as_str()).unwrap_or(".")),
+        claude_pid: body.get("_claude_pid").and_then(|v| v.as_i64()),
+    })
+}
+
+fn str_field<'a>(body: &'a Value, k: &str) -> Result<&'a str, BadPayload> {
+    body.get(k)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| BadPayload(format!("{k} is required")))
+}
+
+/// Called at session start with the session's folder.
+pub type SessionStartHook = Box<dyn Fn(&Path) + Send + Sync>;
+
+pub struct Ingest {
+    pub store: Mutex<Store>,
+    pub settings: Settings,
+    pub registry: Option<Arc<Registry>>,
+    pub processor: ProcessorHandle,
+    /// Called at session start with the working tree (git sync, team import).
+    pub on_session_start: Option<SessionStartHook>,
+    warned: Mutex<HashMap<String, HashSet<String>>>,
+    placed: Mutex<HashMap<String, i64>>,
+}
+
+const EDITS: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+impl Ingest {
+    pub fn new(
+        store: Store,
+        settings: Settings,
+        registry: Option<Arc<Registry>>,
+        processor: ProcessorHandle,
+    ) -> Ingest {
+        Ingest {
+            store: Mutex::new(store),
+            settings,
+            registry,
+            processor,
+            on_session_start: None,
+            warned: Mutex::new(HashMap::new()),
+            placed: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn tree(&self, cwd: &Path) -> Option<Arc<Tree>> {
+        self.registry.as_ref().and_then(|r| r.get(cwd))
+    }
+
+    fn session(&self, store: &Store, b: &Base) {
+        let _ = store.upsert_session(
+            &b.session_id,
+            &project_for(&b.cwd),
+            &b.cwd.to_string_lossy(),
+            now_ms(),
+        );
+        let mut placed = self.placed.lock().unwrap();
+        let now = now_ms();
+        if now - placed.get(&b.session_id).copied().unwrap_or(0) > 60_000 {
+            placed.insert(b.session_id.clone(), now);
+            let tree = self.tree(&b.cwd);
+            let root = tree.as_ref().map(|t| t.root.clone());
+            let _ = store.set_session_place(
+                &b.session_id,
+                b.claude_pid,
+                root.as_ref()
+                    .map(|r| r.to_string_lossy().into_owned())
+                    .as_deref(),
+                root.as_ref().and_then(|r| current_branch(r)).as_deref(),
+                root.as_ref().map(|r| repo_id(r)).as_deref(),
+            );
+        }
+    }
+
+    fn read_transcript(&self, store: &Store, session: &str, path: Option<&str>) -> usize {
+        let Some(path) = path else { return 0 };
+        let from = store
+            .get_session(session)
+            .map(|s| s.transcript_offset)
+            .unwrap_or(0)
+            .max(0) as u64;
+        let (texts, offset) = read_assistant_text(path, from, 2 * 1024 * 1024);
+        for t in &texts {
+            let _ = store.add_raw_event(
+                session,
+                "assistant",
+                "",
+                &clean_value(&Value::String(t.clone()), self.settings.max_tool_chars),
+                now_ms(),
+            );
+        }
+        if offset != from {
+            let _ = store.set_transcript_offset(session, offset as i64);
+        }
+        texts.len()
+    }
+
+    pub fn session_start(&self, body: &Value) -> Result<Value, BadPayload> {
+        let b = base(body)?;
+        let project = {
+            let store = self.store.lock().unwrap();
+            self.session(&store, &b);
+            store
+                .get_session(&b.session_id)
+                .map(|s| s.project)
+                .unwrap_or_default()
+        };
+        if let Some(f) = &self.on_session_start {
+            f(&b.cwd);
+        }
+        let memory = build_context(
+            &self.store.lock().unwrap(),
+            &project,
+            &self.settings.context,
+        );
+        let map = self.code_map_context(&b.cwd);
+        let context = [memory, map]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Ok(json!({ "context": context }))
+    }
+
+    /// The feature map of the working tree, once it has been indexed.
+    fn code_map_context(&self, cwd: &Path) -> String {
+        if self.settings.code_map.context_tokens == 0 {
+            return String::new();
+        }
+        let Some(tree) = self.tree(cwd) else {
+            return String::new();
+        };
+        let code = tree.code.lock().unwrap();
+        if !code.is_indexed() {
+            return String::new();
+        }
+        let map = code.feature_map(self.settings.code_map.context_tokens);
+        if map.is_empty() {
+            return String::new();
+        }
+        format!("# Code map of this repository (agent-memory)\nBefore searching files or writing new code, use the agent-memory tools: find_feature (accepts Vietnamese or product words), where_is, symbol_info.\n{map}")
+    }
+
+    pub fn prompt(&self, body: &Value) -> Result<Value, BadPayload> {
+        let b = base(body)?;
+        let prompt = str_field(body, "prompt")?;
+        let store = self.store.lock().unwrap();
+        self.session(&store, &b);
+        if is_fully_private(prompt) {
+            return Ok(json!({ "stored": false }));
+        }
+        let _ = store.add_prompt(&b.session_id, &strip_private(prompt), now_ms());
+        Ok(json!({ "stored": true }))
+    }
+
+    pub fn tool(&self, body: &Value) -> Result<Value, BadPayload> {
+        let b = base(body)?;
+        let tool = str_field(body, "tool_name")?;
+        let input = body.get("tool_input").cloned().unwrap_or(Value::Null);
+        // Lock order everywhere: a code map is never locked while the store is held.
+        let touched = if EDITS.contains(&tool) {
+            self.tree(&b.cwd).and_then(|tree| {
+                let file = input
+                    .get("file_path")
+                    .or_else(|| input.get("notebook_path"))
+                    .and_then(|v| v.as_str());
+                let rel = file.and_then(|f| relative_in_root(&tree.root, &b.cwd, f))?;
+                let repo = tree
+                    .code
+                    .lock()
+                    .unwrap()
+                    .repo
+                    .to_string_lossy()
+                    .into_owned();
+                Some((repo, rel))
+            })
+        } else {
+            None
+        };
+        let store = self.store.lock().unwrap();
+        if EDITS.contains(&tool) {
+            self.session(&store, &b);
+            if let Some((repo, rel)) = &touched {
+                let _ = store.touch(&b.session_id, repo, rel, "edit", None, now_ms());
+            }
+        }
+        if is_skipped_tool(tool, &self.settings.skip_tools) {
+            return Ok(json!({ "queued": false }));
+        }
+        self.session(&store, &b);
+        let max = self.settings.max_tool_chars;
+        let _ = store.add_raw_event(
+            &b.session_id,
+            tool,
+            &clean_value(&input, max),
+            &clean_value(body.get("tool_response").unwrap_or(&Value::Null), max),
+            now_ms(),
+        );
+        if store.count_pending(Some(&b.session_id)) >= self.settings.batch_size as i64 {
+            self.processor.kick();
+        }
+        Ok(json!({ "queued": true }))
+    }
+
+    pub fn pre_tool(&self, body: &Value) -> Result<Value, BadPayload> {
+        let b = base(body)?;
+        let tool = str_field(body, "tool_name")?;
+        if !matches!(tool, "Edit" | "MultiEdit" | "Write") {
+            return Ok(json!({ "output": null }));
+        }
+        let input_v = body.get("tool_input").cloned().unwrap_or(json!({}));
+        let tree = self.tree(&b.cwd);
+        let repo = tree
+            .as_ref()
+            .map(|t| t.code.lock().unwrap().repo.to_string_lossy().into_owned());
+        let rel = tree.as_ref().and_then(|t| {
+            input_v
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .and_then(|f| relative_in_root(&t.root, &b.cwd, f))
+        });
+        let others = {
+            let store = self.store.lock().unwrap();
+            self.session(&store, &b);
+            match (&repo, &rel) {
+                (Some(repo), Some(r)) => {
+                    store.others_on(repo, r, &b.session_id, 2 * 3_600_000, now_ms())
+                }
+                _ => Vec::new(),
+            }
+        };
+        let Some(tree) = tree else {
+            return Ok(json!({ "output": null }));
+        };
+        let code = tree.code.lock().unwrap();
+        let root_s = code.root.to_string_lossy().into_owned();
+        let notes: Vec<String> = others
+            .iter()
+            .map(|o| {
+                let worktree = match &o.root {
+                    Some(r) if *r != root_s => format!(", worktree {r}"),
+                    _ => String::new(),
+                };
+                let what = if o.kind == "claim" { format!("claimed {}", o.path) } else { "edited this file".to_string() };
+                let mins = ((now_ms() - o.at) as f64 / 60_000.0).round().max(1.0) as i64;
+                let note = o.note.as_ref().map(|n| format!(": {n}")).unwrap_or_default();
+                format!(
+                    "- Another session ({}, branch {}{worktree}) {what} {mins} min ago{note}. Coordinate (who_is_working) to avoid conflicting changes.",
+                    o.session_id.chars().take(8).collect::<String>(),
+                    o.branch.as_deref().unwrap_or("?")
+                )
+            })
+            .collect();
+        let keys: Vec<String> = others
+            .iter()
+            .map(|o| format!("other:{}", o.session_id))
+            .collect();
+        let input: EditInput = serde_json::from_value(input_v).unwrap_or_default();
+        let mut warned = self.warned.lock().unwrap();
+        let set = warned.entry(b.session_id.clone()).or_default();
+        let d = check_edit(
+            &code,
+            tool,
+            &input,
+            &b.cwd,
+            &self.settings.guard.mode,
+            self.settings.guard.impact_files,
+            set,
+            notes,
+            keys,
+        );
+        Ok(match d {
+            None => json!({ "output": null }),
+            Some(d) => {
+                let mut out = json!({ "hookEventName": "PreToolUse", "permissionDecision": if d.allow { "allow" } else { "deny" }, "permissionDecisionReason": d.message });
+                if d.allow {
+                    out["additionalContext"] = Value::String(d.message.clone());
+                }
+                json!({ "output": { "hookSpecificOutput": out } })
+            }
+        })
+    }
+
+    pub fn stop(&self, body: &Value) -> Result<Value, BadPayload> {
+        let b = base(body)?;
+        let store = self.store.lock().unwrap();
+        self.session(&store, &b);
+        let read = self.read_transcript(
+            &store,
+            &b.session_id,
+            body.get("transcript_path").and_then(|v| v.as_str()),
+        );
+        if store.count_pending(Some(&b.session_id)) > 0 {
+            self.processor.kick();
+        }
+        Ok(json!({ "read": read }))
+    }
+
+    pub fn session_end(&self, body: &Value) -> Result<Value, BadPayload> {
+        let b = base(body)?;
+        let store = self.store.lock().unwrap();
+        self.session(
+            &store,
+            &Base {
+                claude_pid: None,
+                ..b
+            },
+        );
+        let b = base(body)?;
+        self.read_transcript(
+            &store,
+            &b.session_id,
+            body.get("transcript_path").and_then(|v| v.as_str()),
+        );
+        let _ = store.end_session(&b.session_id, now_ms());
+        self.processor.request_summary(&b.session_id);
+        self.processor.kick();
+        Ok(json!({ "ok": true }))
+    }
+
+    /// History of these code-map features, for find_feature.
+    pub fn history_text(&self, root: &Path, keys: &[String]) -> String {
+        let store = self.store.lock().unwrap();
+        let h = History::new(&store.db);
+        let id = repo_id(root);
+        keys.iter()
+            .map(|k| {
+                crate::memory::history::format_items(
+                    &h.list(&id, None, None, Some(k), None, 8),
+                    None,
+                    false,
+                )
+            })
+            .filter(|t| t != "No history yet.")
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}

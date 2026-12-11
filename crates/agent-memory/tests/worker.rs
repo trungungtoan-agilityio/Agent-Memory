@@ -1,0 +1,637 @@
+//! Worker, memory, history, team and MCP: the TypeScript tests, ported.
+
+use agent_memory::config::Settings;
+use agent_memory::mcp::McpServer;
+use agent_memory::memory::context::build_context;
+use agent_memory::memory::git_sync::{read_commits, sync_repo};
+use agent_memory::memory::history::{History, ItemDraft, Where};
+use agent_memory::memory::store::{
+    now_ms, MemoryKind, Observation, ObservationDraft, Prompt, RawEvent, Store, SummaryDraft,
+};
+use agent_memory::memory::team::TeamFiles;
+use agent_memory::memory::transcript::read_assistant_text;
+use agent_memory::worker::compressor::{CompressError, Compressor, ObserveResult};
+use agent_memory::worker::ingest::Ingest;
+use agent_memory::worker::processor::{HistoryContext, Place, Processor, ProcessorHandle};
+use agent_memory::worker::registry::Registry;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+fn temp() -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "am-w-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::canonicalize(d).unwrap()
+}
+
+fn store() -> Store {
+    Store::open(&temp().join("m.db")).unwrap()
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+fn shop_repo() -> PathBuf {
+    let v: serde_json::Map<String, Value> =
+        serde_json::from_str(include_str!("shop.json")).unwrap();
+    let root = temp().join("shop");
+    for (p, c) in v {
+        let abs = root.join(&p);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(abs, c.as_str().unwrap()).unwrap();
+    }
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "init"]);
+    git(
+        &root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://user:secret@github.com/Acme/Shop.git",
+        ],
+    );
+    std::fs::canonicalize(root).unwrap()
+}
+
+fn draft(title: &str) -> ObservationDraft {
+    ObservationDraft {
+        kind: "discovery".into(),
+        title: title.into(),
+        narrative: "n".into(),
+        facts: vec![],
+        concepts: vec![],
+        files: vec![],
+    }
+}
+
+/// A compressor that answers from a script and records what it saw.
+#[derive(Default)]
+struct Fake {
+    fail: Mutex<Option<CompressError>>,
+    extra: Mutex<ObserveResult>,
+    batches: Mutex<Vec<usize>>,
+    open_seen: Mutex<Vec<Vec<String>>>,
+}
+
+impl Compressor for Fake {
+    fn observe(
+        &self,
+        _p: &[Prompt],
+        events: &[RawEvent],
+        open: &[agent_memory::memory::history::Item],
+    ) -> Result<ObserveResult, CompressError> {
+        if let Some(e) = self.fail.lock().unwrap().take() {
+            return Err(e);
+        }
+        self.batches.lock().unwrap().push(events.len());
+        self.open_seen
+            .lock()
+            .unwrap()
+            .push(open.iter().map(|i| i.title.clone()).collect());
+        let mut r = self.extra.lock().unwrap().clone();
+        r.observations = events
+            .iter()
+            .map(|e| draft(&format!("Used {}", e.tool_name)))
+            .collect();
+        Ok(r)
+    }
+    fn summarize(
+        &self,
+        prompts: &[Prompt],
+        obs: &[Observation],
+    ) -> Result<Option<SummaryDraft>, CompressError> {
+        Ok(Some(SummaryDraft {
+            request: prompts.first().map(|p| p.text.clone()).unwrap_or_default(),
+            investigated: "code".into(),
+            learned: format!("{} things", obs.len()),
+            completed: "the task".into(),
+            next_steps: String::new(),
+        }))
+    }
+}
+
+fn processor(
+    db: &Path,
+    fake: Arc<Fake>,
+    ctx: Option<Arc<dyn HistoryContext>>,
+    batch: i64,
+    attempts: i64,
+) -> Processor {
+    Processor {
+        store: Store::open(db).unwrap(),
+        compressor: Some(fake),
+        batch_size: batch,
+        max_attempts: attempts,
+        context: ctx,
+        log: Arc::new(|_| {}),
+    }
+}
+
+fn ingest_for(db: &Path, settings: Settings, registry: Option<Arc<Registry>>) -> Ingest {
+    Ingest::new(
+        Store::open(db).unwrap(),
+        settings,
+        registry,
+        ProcessorHandle::detached(),
+    )
+}
+
+fn tool(session: &str, cwd: &str, name: &str) -> Value {
+    json!({ "session_id": session, "cwd": cwd, "tool_name": name, "tool_input": { "a": 1 }, "tool_response": "ok" })
+}
+
+#[test]
+fn ingest_privacy_skips_batches_and_summary() {
+    let db = temp().join("m.db");
+    let settings = Settings {
+        batch_size: 3,
+        ..Settings::default()
+    };
+    let ing = ingest_for(&db, settings, None);
+    assert_eq!(ing.prompt(&json!({ "session_id": "s1", "cwd": "/tmp/demo", "prompt": "fix <private>pw</private> bug" })).ok().unwrap()["stored"], true);
+    assert_eq!(
+        ing.prompt(
+            &json!({ "session_id": "s1", "cwd": "/tmp/demo", "prompt": "<private>all</private>" })
+        )
+        .ok()
+        .unwrap()["stored"],
+        false
+    );
+    assert_eq!(
+        ing.tool(&tool("s1", "/tmp/demo", "TodoWrite"))
+            .ok()
+            .unwrap()["queued"],
+        false
+    );
+    assert_eq!(
+        ing.tool(&tool("s1", "/tmp/demo", "mcp__agent-memory__search"))
+            .ok()
+            .unwrap()["queued"],
+        false
+    );
+    for n in ["Read", "Edit", "Bash", "Edit"] {
+        ing.tool(&tool("s1", "/tmp/demo", n)).ok().unwrap();
+    }
+    assert!(ing.tool(&json!({ "tool_name": "Edit" })).is_err()); // no session id
+    let fake = Arc::new(Fake::default());
+    let p = processor(&db, fake.clone(), None, 3, 3);
+    while p.step() {}
+    p.summarize("s1");
+    assert_eq!(*fake.batches.lock().unwrap(), [3, 1]);
+    let s = Store::open(&db).unwrap();
+    assert_eq!(
+        s.prompts_for("s1")
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>(),
+        ["fix [private] bug"]
+    );
+    assert_eq!(s.observations_for_session("s1").len(), 4);
+    assert_eq!(
+        s.recent_summaries(Some("demo"), 5)[0].request,
+        "fix [private] bug"
+    );
+    let ctx = build_context(&s, "demo", &Settings::default().context);
+    assert!(ctx.contains("# Memory for \"demo\""));
+    assert!(ctx.contains("Used Edit"));
+}
+
+#[test]
+fn failures_retry_then_park_and_refusals_park_at_once() {
+    let db = temp().join("m.db");
+    let ing = ingest_for(&db, Settings::default(), None);
+    ing.tool(&tool("s", "/tmp/x", "Edit")).ok().unwrap();
+    let fake = Arc::new(Fake::default());
+    let p = processor(&db, fake.clone(), None, 10, 2);
+    *fake.fail.lock().unwrap() = Some(CompressError::Failed("API down".into()));
+    p.step();
+    assert_eq!(p.store.count_pending(None), 1);
+    *fake.fail.lock().unwrap() = Some(CompressError::Failed("API down".into()));
+    p.step();
+    assert_eq!(p.store.count_pending(None), 0);
+    ing.tool(&tool("s", "/tmp/x", "Write")).ok().unwrap();
+    *fake.fail.lock().unwrap() = Some(CompressError::Refused("cyber".into()));
+    p.step();
+    assert_eq!(p.store.stats()[5], ("failed", 2));
+}
+
+#[test]
+fn history_items_steps_git_merge_and_team_files() {
+    let root = shop_repo();
+    let db = temp().join("m.db");
+    let s = Store::open(&db).unwrap();
+    let h = History::new(&s.db);
+    let id = agent_memory::code::git::repo_id(&root);
+    assert_eq!(id, "https://github.com/acme/shop");
+    let bug = ItemDraft {
+        kind: "bug".into(),
+        title: "Totals off by one cent".into(),
+        status: "fixing".into(),
+        summary: String::new(),
+        feature: Some("money".into()),
+        details: json!({"symptom": "0.01"}),
+        files: vec![],
+    };
+    let feat = ItemDraft {
+        kind: "feature".into(),
+        title: "Receipt PDF".into(),
+        status: "in_progress".into(),
+        ..bug.clone()
+    };
+    let b = h
+        .create(
+            &id,
+            &bug,
+            &Where {
+                branch: Some("feat/pdf".into()),
+                ..Default::default()
+            },
+            1000,
+        )
+        .unwrap();
+    let f = h
+        .create(
+            &id,
+            &feat,
+            &Where {
+                branch: Some("feat/pdf".into()),
+                ..Default::default()
+            },
+            1000,
+        )
+        .unwrap();
+    git(&root, &["checkout", "-qb", "feat/pdf"]);
+    std::fs::write(
+        root.join("src/receipts/pdf.ts"),
+        "export function receiptPdf() {}\n",
+    )
+    .unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "Add receipt PDF"]);
+    git(&root, &["checkout", "-q", "main"]);
+    git(
+        &root,
+        &[
+            "merge",
+            "--no-ff",
+            "-q",
+            "feat/pdf",
+            "-m",
+            "Merge branch 'feat/pdf'",
+        ],
+    );
+    let commits = read_commits(&root, 0, 500);
+    assert_eq!(
+        commits.last().unwrap().merged_branch.as_deref(),
+        Some("feat/pdf")
+    );
+    assert_eq!(commits.last().unwrap().files, ["src/receipts/pdf.ts"]);
+    let (added, merged, changed) = sync_repo(&h, &root, now_ms());
+    assert_eq!((added, merged, changed), (2, 2, vec![b, f]));
+    assert_eq!(h.get(f).unwrap().status, "merged");
+    assert_eq!(h.get(b).unwrap().status, "fixed");
+    assert_eq!(h.get(f).unwrap().version, 2);
+    assert_eq!(
+        h.steps(f)
+            .iter()
+            .map(|s| s.status.clone().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        ["in_progress", "merged"]
+    );
+
+    // team files: one per item and step; another person merges them; newer version wins
+    let team = TeamFiles::new(&root);
+    team.init().unwrap();
+    assert_eq!(team.export_from(&h, &id, None), 2);
+    assert_eq!(team.export_from(&h, &id, None), 0);
+    let bob = store();
+    let hb = History::new(&bob.db);
+    assert_eq!(team.import_into(&hb, &id), 2);
+    assert_eq!(hb.list(&id, None, None, None, None, 30).len(), 2);
+    assert!(s.forget(MemoryKind::Item, b, now_ms()));
+    team.export_from(&h, &id, Some(&[b]));
+    team.import_into(&hb, &id);
+    assert_eq!(hb.list(&id, None, None, None, None, 30).len(), 1); // the deletion reached Bob
+                                                                   // Bob's older copy with a later clock must not overwrite
+    let uid = h.get(b).unwrap().uid;
+    let bob_item = hb.by_uid(&uid).unwrap();
+    let mut rec = hb.to_record(&bob_item);
+    rec.version = Some(1);
+    rec.updated_at = "2099-01-01T00:00:00.000Z".into();
+    assert!(!team.write_item(&rec).unwrap());
+}
+
+#[test]
+fn transcript_reads_whole_lines_only() {
+    let dir = temp();
+    let file = dir.join("t.jsonl");
+    let say = |t: &str| {
+        json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": t }, { "type": "tool_use" }] } }).to_string()
+    };
+    std::fs::write(
+        &file,
+        format!(
+            "{}\n{}\n{}\n",
+            json!({"type":"user"}),
+            say("I will use SQLite FTS5 rather than Postgres because it needs no server."),
+            say("ok")
+        ),
+    )
+    .unwrap();
+    let (texts, off) = read_assistant_text(file.to_str().unwrap(), 0, 1 << 21);
+    assert_eq!(
+        texts,
+        ["I will use SQLite FTS5 rather than Postgres because it needs no server."]
+    );
+    let long = say("Found the cause: rounding happened before tax was added, so totals were off.");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(&long.as_bytes()[..30])
+        .unwrap();
+    assert_eq!(
+        read_assistant_text(file.to_str().unwrap(), off, 1 << 21),
+        (vec![], off)
+    );
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(format!("{}\n", &long[30..]).as_bytes())
+        .unwrap();
+    assert_eq!(
+        read_assistant_text(file.to_str().unwrap(), off, 1 << 21)
+            .0
+            .len(),
+        1
+    );
+}
+
+use std::io::Write as _;
+
+#[test]
+fn lifecycle_and_index_context() {
+    let s = store();
+    let p = "https://github.com/acme/shop";
+    s.upsert_session("s", p, "/x", now_ms()).unwrap();
+    let ids = s
+        .add_observations(
+            "s",
+            p,
+            &[draft("Money is stored in đồng"), draft("Other")],
+            now_ms(),
+            None,
+            None,
+            &|_| None,
+        )
+        .unwrap();
+    let h = History::new(&s.db);
+    let bug = ItemDraft {
+        kind: "bug".into(),
+        title: "Totals off by one cent".into(),
+        status: "open".into(),
+        summary: String::new(),
+        feature: Some("money".into()),
+        details: json!({}),
+        files: vec![],
+    };
+    let b = h.create(p, &bug, &Where::default(), now_ms()).unwrap();
+    s.add_summary(
+        "s",
+        p,
+        &SummaryDraft {
+            request: "Fix totals\nacross invoices".into(),
+            investigated: String::new(),
+            learned: String::new(),
+            completed: String::new(),
+            next_steps: "add a test".into(),
+        },
+        now_ms(),
+    )
+    .unwrap();
+    assert!(s.set_pinned(MemoryKind::Observation, ids[0], true));
+    let ctx = build_context(&s, p, &Settings::default().context);
+    assert!(ctx.starts_with("# Memory for \"acme/shop\""));
+    assert!(ctx.find("## Pinned").unwrap() < ctx.find("## Open work").unwrap());
+    assert!(ctx.contains(&format!(
+        "- item #{b} [bug, open] Totals off by one cent (money)"
+    )));
+    assert!(ctx.contains("Fix totals across invoices → next: add a test"));
+    assert_eq!(ctx.matches(&format!("- #{} ", ids[0])).count(), 1);
+    assert!(s.forget(MemoryKind::Observation, ids[1], now_ms()));
+    assert!(s
+        .search_observations(&agent_memory::memory::store::SearchOptions {
+            query: Some("other"),
+            ..Default::default()
+        })
+        .is_empty());
+    assert!(s.restore(MemoryKind::Observation, ids[1], now_ms()));
+    s.forget(MemoryKind::Observation, ids[1], now_ms() - 31 * 86_400_000);
+    assert_eq!(s.purge_forgotten(30, now_ms()), 1);
+}
+
+#[test]
+fn worker_http_routes() {
+    let db = temp().join("m.db");
+    let ing = Arc::new(ingest_for(&db, Settings::default(), None));
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let i2 = ing.clone();
+    std::thread::spawn(move || agent_memory::worker::server::serve(server, i2, 2));
+    let get =
+        |p: &str| agent_memory::http::get(port, p, std::time::Duration::from_secs(5)).unwrap();
+    let post = |p: &str, b: Value| {
+        agent_memory::http::post_json(port, p, &b.to_string(), std::time::Duration::from_secs(5))
+            .unwrap()
+    };
+    assert!(get("/health").body.contains("\"ok\":true"));
+    post(
+        "/events/prompt",
+        json!({ "session_id": "h1", "cwd": "/tmp/web", "prompt": "hello" }),
+    );
+    assert_eq!(post("/events/tool", json!({ "nope": true })).status, 400);
+    assert_eq!(get("/api/observations?type=weird").status, 400);
+    assert_eq!(get("/nope").status, 404);
+    assert_eq!(get("/api/sessions/missing").status, 404);
+    let detail: Value = serde_json::from_str(&get("/api/sessions/h1").body).unwrap();
+    assert_eq!(detail["prompts"].as_array().unwrap().len(), 1);
+    let v = get("/");
+    assert!(v.body.contains("agent-memory"));
+}
+
+#[test]
+fn mcp_tools_and_parallel_sessions() {
+    let root = shop_repo();
+    let home = temp();
+    let db = home.join("agent-memory.db");
+    let registry = Registry::new(&home, 50_000, false, Arc::new(|_| {}));
+    let ing = ingest_for(
+        &db,
+        Settings {
+            guard: agent_memory::config::GuardSettings {
+                mode: "warn".into(),
+                impact_files: 99,
+            },
+            ..Settings::default()
+        },
+        Some(registry.clone()),
+    );
+    let r = root.to_string_lossy().to_string();
+    ing.session_start(&json!({ "session_id": "session-A", "cwd": r, "_claude_pid": 4242 }))
+        .ok()
+        .unwrap();
+    ing.session_start(&json!({ "session_id": "session-B", "cwd": r, "_claude_pid": 5151 }))
+        .ok()
+        .unwrap();
+    let tree = registry.get(&root).unwrap();
+    registry.ensure_fresh(&tree, true);
+
+    let mcp = McpServer {
+        store: Store::open(&db).unwrap(),
+        cwd: root.clone(),
+        settings: Settings::default(),
+        claude_pid: 4242,
+        call_code: Box::new(|_, _| Ok("code".into())),
+    };
+    let init = mcp.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "agent-memory");
+    assert!(mcp
+        .handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .is_none());
+    let tools = mcp
+        .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+        .unwrap();
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
+    let call = |name: &str, args: Value| {
+        mcp.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        call(
+            "claim",
+            json!({ "paths": ["src/receipts/"], "note": "refactoring receipts" })
+        ),
+        "Claimed src/receipts/."
+    );
+    let warned = ing.pre_tool(&json!({ "session_id": "session-B", "cwd": r, "tool_name": "Edit", "tool_input": { "file_path": format!("{r}/src/receipts/receipt.service.ts"), "old_string": "x", "new_string": "y" } })).ok().unwrap();
+    let reason = warned["output"]["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("claimed src/receipts/") && reason.contains("refactoring receipts"),
+        "{reason}"
+    );
+    let who = call("who_is_working", json!({}));
+    assert!(who.contains("(this session)") && who.contains("claimed src/receipts/"));
+    assert_eq!(
+        call(
+            "claim",
+            json!({ "paths": ["src/receipts/"], "release": true })
+        ),
+        "Released 1 claim(s)."
+    );
+    assert_eq!(call("where_is", json!({ "query": "x" })), "code");
+    assert_eq!(
+        call("pin", json!({ "kind": "item", "id": 999 })),
+        "No item #999."
+    );
+    assert_eq!(call("history", json!({})), "No history yet.");
+    let unknown = mcp
+        .handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "nope" }))
+        .unwrap();
+    assert_eq!(unknown["error"]["code"], -32601);
+    // the code map was indexed and is in the session-start context
+    let ctx = ing
+        .session_start(&json!({ "session_id": "session-C", "cwd": r }))
+        .ok()
+        .unwrap();
+    assert!(ctx["context"]
+        .as_str()
+        .unwrap()
+        .contains("# Code map of this repository"));
+}
+
+struct Ctx(PathBuf);
+impl HistoryContext for Ctx {
+    fn place(&self, _s: &agent_memory::memory::store::Session) -> Option<Place> {
+        Some(Place {
+            repo_id: "repo".into(),
+            root: self.0.to_string_lossy().into(),
+            branch: Some("feat/pdf".into()),
+            commit: Some("abc1234".into()),
+        })
+    }
+    fn feature_of(&self, _root: &str, files: &[String]) -> Option<String> {
+        files.first().map(|_| "receipt".into())
+    }
+}
+
+#[test]
+fn processor_creates_and_updates_items() {
+    let db = temp().join("m.db");
+    let ing = ingest_for(&db, Settings::default(), None);
+    ing.tool(&tool("s1", "/tmp/x", "Edit")).ok().unwrap();
+    let fake = Arc::new(Fake::default());
+    fake.extra.lock().unwrap().items = vec![ItemDraft {
+        kind: "decision".into(),
+        title: "Render PDFs on the server".into(),
+        status: "accepted".into(),
+        summary: "s".into(),
+        feature: None,
+        details: json!({"reasons": "fonts"}),
+        files: vec!["src/receipts/a.ts".into()],
+    }];
+    let p = processor(&db, fake.clone(), Some(Arc::new(Ctx(temp()))), 10, 3);
+    p.step();
+    let h = History::new(&p.store.db);
+    let items = h.list("repo", None, None, None, None, 10);
+    assert_eq!(
+        (
+            items[0].feature.as_deref(),
+            items[0].branch.as_deref(),
+            items[0].commits.clone()
+        ),
+        (
+            Some("receipt"),
+            Some("feat/pdf"),
+            vec!["abc1234".to_string()]
+        )
+    );
+    let obs = p.store.observations_for_session("s1");
+    assert_eq!(obs.len(), 1);
+    fake.extra.lock().unwrap().items.clear();
+    fake.extra.lock().unwrap().updates = vec![agent_memory::worker::compressor::ItemUpdate {
+        id: items[0].id,
+        status: "superseded".into(),
+        note: "moved to client".into(),
+    }];
+    ing.tool(&tool("s1", "/tmp/x", "Edit")).ok().unwrap();
+    p.step();
+    assert!(fake
+        .open_seen
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .contains(&"Render PDFs on the server".to_string()));
+    assert_eq!(h.get(items[0].id).unwrap().status, "superseded");
+}

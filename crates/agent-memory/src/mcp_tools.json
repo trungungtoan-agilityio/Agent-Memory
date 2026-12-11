@@ -1,0 +1,466 @@
+[
+ {
+  "name": "search",
+  "description": "Search past observations and session summaries. Returns an index (ids and titles); fetch details with get_observations.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Words to look for"
+    },
+    "project": {
+     "type": "string",
+     "description": "Project name; defaults to \"tmp\". Use \"*\" for all projects."
+    },
+    "type": {
+     "type": "string",
+     "enum": [
+      "decision",
+      "bugfix",
+      "feature",
+      "refactor",
+      "discovery",
+      "change"
+     ]
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    }
+   },
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "timeline",
+  "description": "Show what happened around one observation (same project, in order).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "integer",
+     "minimum": -9007199254740991,
+     "maximum": 9007199254740991,
+     "description": "Observation id"
+    },
+    "before": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 50
+    },
+    "after": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 50
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "get_observations",
+  "description": "Full details of observations by id.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ids": {
+     "minItems": 1,
+     "maxItems": 50,
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     }
+    }
+   },
+   "required": [
+    "ids"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "recent_sessions",
+  "description": "Summaries of the most recent sessions of a project.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "project": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 20
+    }
+   },
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "where_is",
+  "description": "Find where something is defined in this repository: functions, classes, components, routes, files. Use this BEFORE grepping or reading files, and before writing new code, to find existing code. Words are matched against identifier words (camelCase is split) and file paths; Vietnamese and product words go through the glossary.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "description": "What you are looking for, e.g. 'receipt payment', 'createUser' or 'phiếu thu'"
+    },
+    "kinds": {
+     "description": "Only these kinds of symbols",
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "function",
+       "class",
+       "method",
+       "interface",
+       "type",
+       "enum",
+       "variable",
+       "component",
+       "route",
+       "test",
+       "file"
+      ]
+     }
+    },
+    "include_tests": {
+     "type": "boolean"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "symbol_info",
+  "description": "Details of a symbol by name (or Class.method): signature, doc, members, what it calls, and who uses it (direct callers, importers, renderers).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "find_feature",
+  "description": "Find the feature a request is about, using the words people use (Vietnamese or product terms such as \"phiếu thu\", \"đăng ký học\") or code words. Returns its files, entry points (routes, components, classes), tests and events. Use it first when a task names a feature.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 10
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "feature_map",
+  "description": "List the features of this repository with their other names and size.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "glossary",
+  "description": "Look up or add glossary entries mapping words people use (Vietnamese, product terms) to words in the code. Add an entry when you learn that a term means some code, e.g. term \"phiếu thu\" → code [\"receipt\"].",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "term": {
+     "description": "Look up entries matching this text; omit to list all",
+     "type": "string"
+    },
+    "add": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "term": {
+        "type": "string",
+        "minLength": 1
+       },
+       "code": {
+        "minItems": 1,
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1
+        }
+       }
+      },
+      "required": [
+       "term",
+       "code"
+      ]
+     }
+    }
+   },
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "impact",
+  "description": "Before changing a function, class, component or file: everything that can break. Direct and indirect callers, importers, UI that renders it, routes it handles, listeners/emitters of the events it uses, and the tests to run.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Symbol name (createReceipt, ReceiptService.pay) or a repository-relative file path"
+    },
+    "depth": {
+     "description": "How many levels of callers to follow (default 2)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 4
+    }
+   },
+   "required": [
+    "target"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "similar_code",
+  "description": "Before writing a new function, class or component: existing definitions with nearly the same name words. Reuse or extend them instead of duplicating.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The name you are about to create, e.g. createReceiptPdf"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "history",
+  "description": "The history of this repository: features (in progress → in review → merged), decisions (what was chosen, why, what was rejected) and bugs (symptom, cause, fix, test), each with its steps, branches and commits. Check it before redesigning something or fixing a bug that may have been fixed before.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "feature",
+      "decision",
+      "bug"
+     ]
+    },
+    "status": {
+     "description": "e.g. merged, in_progress, open, fixed, accepted",
+     "type": "string"
+    },
+    "feature": {
+     "description": "Code-map feature key (see feature_map / find_feature)",
+     "type": "string"
+    },
+    "query": {
+     "description": "Words to look for",
+     "type": "string"
+    },
+    "steps": {
+     "description": "Include each item's steps",
+     "type": "boolean"
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    }
+   },
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "pin",
+  "description": "Pin an observation or item so every new session of this project sees it (or unpin it). For facts that must not be missed, e.g. a decision everyone must follow.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "observation",
+      "item"
+     ],
+     "description": "observation (#id from the memory index) or item (feature, decision, bug)"
+    },
+    "id": {
+     "type": "integer",
+     "minimum": -9007199254740991,
+     "maximum": 9007199254740991
+    },
+    "unpin": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "kind",
+    "id"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "forget",
+  "description": "Forget an observation or item that is wrong or no longer true (it can be restored for 30 days with restore: true). A forgotten item is also removed for the team.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "observation",
+      "item"
+     ],
+     "description": "observation (#id from the memory index) or item (feature, decision, bug)"
+    },
+    "id": {
+     "type": "integer",
+     "minimum": -9007199254740991,
+     "maximum": 9007199254740991
+    },
+    "restore": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "kind",
+    "id"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "who_is_working",
+  "description": "Other Claude sessions (other windows, worktrees or branches) working on this repository now: the files they edited in the last 2 hours and what they claimed. Check before starting work on shared code.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "claim",
+  "description": "Tell other sessions which files or folders you are working on (a folder path ending in \"/\" covers everything under it). Other sessions are warned before they edit them. Claims end when your session ends, or with release: true.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "paths": {
+     "minItems": 1,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "description": "Repository-relative files or folders, e.g. src/receipts/"
+    },
+    "note": {
+     "description": "What you are doing, shown to others",
+     "type": "string"
+    },
+    "release": {
+     "description": "Release these claims instead",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "paths"
+   ],
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ }
+]

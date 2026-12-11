@@ -1,0 +1,11 @@
+//! The memory side: sessions, observations, history, team files, context.
+
+pub mod context;
+pub mod git_sync;
+pub mod history;
+pub mod privacy;
+pub mod schema;
+pub mod store;
+pub mod team;
+pub mod time;
+pub mod transcript;

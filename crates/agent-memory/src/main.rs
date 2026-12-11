@@ -11,6 +11,8 @@ Usage:
   agent-memory feature <words…>   the feature these words are about
   agent-memory map                list features
   agent-memory glossary [term = code words, …]
+  agent-memory worker            run the worker (Rust) in the foreground
+  agent-memory mcp               run the MCP server on stdio
   agent-memory --version
 ";
 
@@ -30,6 +32,18 @@ fn main() {
         }
         Some(cmd @ ("index" | "where" | "info" | "impact" | "feature" | "map" | "glossary")) => {
             if let Err(e) = agent_memory::cli_code::run(cmd, &args[1..]) {
+                eprintln!("agent-memory: {e}");
+                std::process::exit(1);
+            }
+        }
+        Some("mcp") => {
+            if let Err(e) = agent_memory::mcp::run() {
+                eprintln!("agent-memory: {e}");
+                std::process::exit(1);
+            }
+        }
+        Some("worker") => {
+            if let Err(e) = agent_memory::worker::run(None) {
                 eprintln!("agent-memory: {e}");
                 std::process::exit(1);
             }
