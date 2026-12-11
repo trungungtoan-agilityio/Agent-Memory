@@ -22,6 +22,19 @@
 - [x] PR 3: impact (nơi dùng chung, event, UI, route, test) + cảnh báo trùng code / chặn một lần trước khi sửa (PreToolUse)
 - [x] PR 4: worker dùng chung cho mọi cửa sổ/worktree, cache parse theo nội dung, theo dõi file, `claim` / `who_is_working`, cảnh báo khi phiên khác đang sửa cùng file
 - [x] PR 5: lịch sử Feature / Decision / Bug (trạng thái + các bước), đọc transcript, branch & commit, đồng bộ commit đã merge, `history`, `find_feature` kèm lịch sử, `export`
+- [x] PR 8: thử trên midday (10/12 tìm đúng trong top 5, so với grep 1/12), index hàm trong object (tRPC), "dịch" câu hỏi qua từ điển, sửa index lại chậm
+
+## Vòng đời memory (PR 9, theo [docs/research/genii-memory.md](research/genii-memory.md) mục 9)
+
+- [x] Context đầu phiên chỉ là **mục lục**: mỗi thứ 1 dòng (đã ghim, việc đang mở, phiên gần đây, observation gần đây), chi tiết lấy qua MCP
+- [x] `pinned` (MCP/CLI `pin`): luôn có trong context; `used_at`: ghi lại khi Claude đọc chi tiết
+- [x] Xoá mềm: `forget` / `restore`, xoá hẳn sau 30 ngày; item đã quên cũng bị xoá cho team
+- [x] `version` cho item: tăng mỗi lần sửa; khi chia sẻ qua `.agentmem`, version cao hơn thắng (không phụ thuộc đồng hồ máy)
+- [x] Observation gắn `feature` của bản đồ code; project = repoId (origin URL) trong repo git
+- [ ] Roll-up theo tháng (gộp summary và observation cũ), cần Claude API
+- [ ] Kind `convention` trong `.agentmem/` (quy ước code của team)
+- [ ] Đánh dấu item "có thể đã cũ" khi file của nó có commit mới
+- [ ] Cầu nối với Genii: đẩy tóm tắt theo feature thành note `project`, đọc `preference` của Genii
 
 ## Cho team
 
@@ -33,7 +46,7 @@
 - [ ] Tìm kiếm theo ngữ nghĩa (embedding / vector)
 - [ ] Gộp và dọn các observation trùng lặp
 - [ ] Xuất / nhập trí nhớ (JSON)
-- [ ] Xoá trí nhớ theo project hoặc phiên từ trang web
+- [ ] Xoá / ghim từ trang web (đã có qua MCP và CLI)
 
 ## Tính năng bạn yêu cầu thêm
 

@@ -13,6 +13,10 @@ import { migrate } from "./schema.js";
 
 type Row = Record<string, SQLInputValue>;
 
+/** What can be pinned or forgotten. */
+export type MemoryKind = "observation" | "item";
+const TABLE: Record<MemoryKind, string> = { observation: "observations", item: "items" };
+
 export interface WorkTouch {
   session_id: string;
   path: string;
@@ -216,11 +220,11 @@ export class Store {
     project: string,
     drafts: ObservationDraft[],
     now = Date.now(),
-    git: { branch?: string | null; commit?: string | null } = {},
+    git: { branch?: string | null; commit?: string | null; featureOf?: (files: string[]) => string | null } = {},
   ): number[] {
     const stmt = this.db.prepare(
-      `INSERT INTO observations (session_id, project, type, title, narrative, facts, concepts, files, created_at, branch, commit_sha)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO observations (session_id, project, type, title, narrative, facts, concepts, files, created_at, branch, commit_sha, feature)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     return drafts.map((d) =>
       Number(
@@ -236,6 +240,7 @@ export class Store {
           now,
           git.branch ?? null,
           git.commit ?? null,
+          git.featureOf?.(d.files) ?? null,
         ).lastInsertRowid,
       ),
     );
@@ -244,22 +249,22 @@ export class Store {
   getObservations(ids: number[]): Observation[] {
     if (ids.length === 0) return [];
     const marks = ids.map(() => "?").join(",");
-    return (this.db.prepare(`SELECT * FROM observations WHERE id IN (${marks}) ORDER BY id`).all(...ids) as Row[]).map(
+    return (this.db.prepare(`SELECT * FROM observations WHERE id IN (${marks}) AND deleted_at IS NULL ORDER BY id`).all(...ids) as Row[]).map(
       toObservation,
     );
   }
 
   recentObservations(project: string | undefined, limit: number): Observation[] {
     const sql = project
-      ? "SELECT * FROM observations WHERE project = ? ORDER BY created_at DESC, id DESC LIMIT ?"
-      : "SELECT * FROM observations ORDER BY created_at DESC, id DESC LIMIT ?";
+      ? "SELECT * FROM observations WHERE project = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?"
+      : "SELECT * FROM observations WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT ?";
     const args = project ? [project, limit] : [limit];
     return (this.db.prepare(sql).all(...args) as Row[]).map(toObservation);
   }
 
   observationsForSession(sessionId: string): Observation[] {
     return (
-      this.db.prepare("SELECT * FROM observations WHERE session_id = ? ORDER BY id").all(sessionId) as Row[]
+      this.db.prepare("SELECT * FROM observations WHERE session_id = ? AND deleted_at IS NULL ORDER BY id").all(sessionId) as Row[]
     ).map(toObservation);
   }
 
@@ -268,10 +273,10 @@ export class Store {
     const anchor = this.getObservations([anchorId])[0];
     if (!anchor) return [];
     const older = this.db
-      .prepare("SELECT * FROM observations WHERE project = ? AND id < ? ORDER BY id DESC LIMIT ?")
+      .prepare("SELECT * FROM observations WHERE project = ? AND id < ? AND deleted_at IS NULL ORDER BY id DESC LIMIT ?")
       .all(anchor.project, anchorId, before) as Row[];
     const newer = this.db
-      .prepare("SELECT * FROM observations WHERE project = ? AND id > ? ORDER BY id ASC LIMIT ?")
+      .prepare("SELECT * FROM observations WHERE project = ? AND id > ? AND deleted_at IS NULL ORDER BY id ASC LIMIT ?")
       .all(anchor.project, anchorId, after) as Row[];
     return [...older.reverse().map(toObservation), anchor, ...newer.map(toObservation)];
   }
@@ -279,7 +284,7 @@ export class Store {
   /** Full-text search (FTS5, ranked by bm25) or, without a query, the newest. */
   searchObservations(opts: SearchOptions): Observation[] {
     const limit = opts.limit ?? 20;
-    const where: string[] = [];
+    const where: string[] = ["o.deleted_at IS NULL"];
     const args: SQLInputValue[] = [];
     if (opts.project) {
       where.push("o.project = ?");
@@ -291,7 +296,7 @@ export class Store {
     }
     const match = opts.query ? toFtsQuery(opts.query) : "";
     if (!match) {
-      const cond = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const cond = `WHERE ${where.join(" AND ")}`;
       return (
         this.db
           .prepare(`SELECT o.* FROM observations o ${cond} ORDER BY o.created_at DESC, o.id DESC LIMIT ?`)
@@ -303,6 +308,47 @@ export class Store {
     const sql = `SELECT o.* FROM observations_fts f JOIN observations o ON o.id = f.rowid
                  WHERE ${where.join(" AND ")} ORDER BY bm25(observations_fts) LIMIT ?`;
     return (this.db.prepare(sql).all(...args, limit) as Row[]).map(toObservation);
+  }
+
+  // ---- lifecycle: used, pinned, forgotten -------------------------------------
+
+  /** Remember that these were read in full (ranking and clean-up use it). */
+  markUsed(kind: MemoryKind, ids: number[], now = Date.now()): void {
+    const stmt = this.db.prepare(`UPDATE ${TABLE[kind]} SET used_at = ? WHERE id = ?`);
+    for (const id of ids) stmt.run(now, id);
+  }
+
+  /** Pinned observations and items are always given to a new session. */
+  setPinned(kind: MemoryKind, id: number, pinned: boolean): boolean {
+    return Number(this.db.prepare(`UPDATE ${TABLE[kind]} SET pinned = ? WHERE id = ? AND deleted_at IS NULL`).run(pinned ? 1 : 0, id).changes) > 0;
+  }
+
+  /** Hide an observation or item; it can be restored until it is purged (30 days). */
+  forget(kind: MemoryKind, id: number, now = Date.now()): boolean {
+    // an item's deletion is shared with the team: it counts as a new version
+    const bump = kind === "item" ? ", version = version + 1, updated_at = ?" : "";
+    const args = kind === "item" ? [now, now, id] : [now, id];
+    return Number(this.db.prepare(`UPDATE ${TABLE[kind]} SET deleted_at = ?, pinned = 0${bump} WHERE id = ? AND deleted_at IS NULL`).run(...args).changes) > 0;
+  }
+
+  restore(kind: MemoryKind, id: number, now = Date.now()): boolean {
+    const bump = kind === "item" ? ", version = version + 1, updated_at = ?" : "";
+    const args = kind === "item" ? [now, id] : [id];
+    return Number(this.db.prepare(`UPDATE ${TABLE[kind]} SET deleted_at = NULL${bump} WHERE id = ? AND deleted_at IS NOT NULL`).run(...args).changes) > 0;
+  }
+
+  /** Delete for good what was forgotten more than `days` days ago. */
+  purgeForgotten(days = 30, now = Date.now()): number {
+    const cutoff = now - days * 86_400_000;
+    let n = 0;
+    for (const table of Object.values(TABLE)) n += Number(this.db.prepare(`DELETE FROM ${table} WHERE deleted_at IS NOT NULL AND deleted_at < ?`).run(cutoff).changes);
+    return n;
+  }
+
+  pinnedObservations(project: string): Observation[] {
+    return (
+      this.db.prepare("SELECT * FROM observations WHERE project = ? AND pinned = 1 AND deleted_at IS NULL ORDER BY created_at DESC").all(project) as Row[]
+    ).map(toObservation);
   }
 
   // ---- summaries ----------------------------------------------------------
@@ -381,6 +427,9 @@ function toObservation(row: Row): Observation {
     concepts: parseList(row.concepts),
     files: parseList(row.files),
     created_at: Number(row.created_at),
+    feature: row.feature == null ? null : String(row.feature),
+    pinned: Number(row.pinned ?? 0) === 1,
+    used_at: row.used_at == null ? null : Number(row.used_at),
   };
 }
 

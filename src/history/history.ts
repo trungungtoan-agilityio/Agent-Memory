@@ -51,6 +51,11 @@ export interface Item extends Omit<ItemDraft, "details" | "files"> {
   commits: string[];
   created_at: number;
   updated_at: number;
+  /** +1 on every change; when shared copies differ, the higher version wins. */
+  version: number;
+  pinned: boolean;
+  used_at: number | null;
+  deleted_at: number | null;
 }
 
 export interface ItemEvent {
@@ -106,6 +111,10 @@ function toItem(r: Row): Item {
     commits: json<string[]>(r.commits, []),
     created_at: Number(r.created_at),
     updated_at: Number(r.updated_at),
+    version: Number(r.version ?? 1),
+    pinned: Number(r.pinned ?? 0) === 1,
+    used_at: r.used_at == null ? null : Number(r.used_at),
+    deleted_at: r.deleted_at == null ? null : Number(r.deleted_at),
   };
 }
 
@@ -149,8 +158,9 @@ export class History {
   }
 
   /**
-   * Bring in an item shared by someone else. The newer side wins for the
-   * item's fields; steps are merged by their ids. Returns true when anything changed.
+   * Bring in an item shared by someone else. The higher version wins for the
+   * item's fields (same version: the later update); steps are merged by their
+   * ids. Returns true when anything changed.
    */
   importRecord(repoId: string, rec: ItemRecord): boolean {
     const kind = (ITEM_KINDS as readonly string[]).includes(rec.kind) ? rec.kind : null;
@@ -159,19 +169,23 @@ export class History {
     const created = Date.parse(rec.created_at) || updated;
     let item = this.byUid(rec.uid);
     let changed = false;
-    const fields = [rec.title, validStatus(kind, rec.status), rec.feature ?? null, rec.summary ?? "", JSON.stringify(rec.details ?? {}), JSON.stringify(rec.files ?? []), rec.branch ?? null, JSON.stringify(rec.commits ?? [])] as const;
+    const version = Number(rec.version ?? 1);
+    const deleted = rec.deleted_at ? Date.parse(rec.deleted_at) || null : null;
+    const fields = [rec.title, validStatus(kind, rec.status), rec.feature ?? null, rec.summary ?? "", JSON.stringify(rec.details ?? {}), JSON.stringify(rec.files ?? []), rec.branch ?? null, JSON.stringify(rec.commits ?? []), version, deleted] as const;
     if (!item) {
       this.db
         .prepare(
-          `INSERT INTO items (repo_id, kind, title, status, feature, summary, details, files, branch, commits, created_at, updated_at, uid)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO items (repo_id, kind, title, status, feature, summary, details, files, branch, commits, version, deleted_at, created_at, updated_at, uid)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(repoId, kind, ...fields, created, updated, rec.uid);
       item = this.byUid(rec.uid)!;
       changed = true;
-    } else if (updated > item.updated_at) {
+    } else if (version > item.version || (version === item.version && updated > item.updated_at)) {
       this.db
-        .prepare("UPDATE items SET title = ?, status = ?, feature = ?, summary = ?, details = ?, files = ?, branch = ?, commits = ?, updated_at = ? WHERE id = ?")
+        .prepare(
+          "UPDATE items SET title = ?, status = ?, feature = ?, summary = ?, details = ?, files = ?, branch = ?, commits = ?, version = ?, deleted_at = ?, updated_at = ? WHERE id = ?",
+        )
         .run(...fields, updated, item.id);
       changed = true;
     }
@@ -198,7 +212,9 @@ export class History {
     const files = [...new Set([...item.files, ...(u.files ?? [])])];
     const commits = where.commit && !item.commits.includes(where.commit) ? [...item.commits, where.commit] : item.commits;
     this.db
-      .prepare("UPDATE items SET status = ?, files = ?, commits = ?, feature = COALESCE(feature, ?), branch = COALESCE(branch, ?), updated_at = ? WHERE id = ?")
+      .prepare(
+        "UPDATE items SET status = ?, files = ?, commits = ?, feature = COALESCE(feature, ?), branch = COALESCE(branch, ?), updated_at = ?, version = version + 1 WHERE id = ?",
+      )
       .run(status, JSON.stringify(files), JSON.stringify(commits), u.feature ?? null, where.branch ?? null, now, id);
     this.event(id, status !== item.status ? status : null, u.note ?? "", where, now);
     return true;
@@ -210,15 +226,24 @@ export class History {
     return (
       this.db
         .prepare(
-          `SELECT * FROM items WHERE repo_id = ? AND (status NOT IN (${done}) OR (kind = 'decision' AND status = 'accepted'))
+          `SELECT * FROM items WHERE repo_id = ? AND deleted_at IS NULL AND (status NOT IN (${done}) OR (kind = 'decision' AND status = 'accepted'))
            ORDER BY updated_at DESC LIMIT ?`,
         )
         .all(repoId, ...DONE, limit) as Row[]
     ).map(toItem);
   }
 
+  /** Every item of a repository, forgotten ones included (for sharing). */
+  all(repoId: string): Item[] {
+    return (this.db.prepare("SELECT * FROM items WHERE repo_id = ? ORDER BY id").all(repoId) as Row[]).map(toItem);
+  }
+
+  pinned(repoId: string): Item[] {
+    return (this.db.prepare("SELECT * FROM items WHERE repo_id = ? AND pinned = 1 AND deleted_at IS NULL ORDER BY updated_at DESC").all(repoId) as Row[]).map(toItem);
+  }
+
   list(o: { repoId: string; kind?: ItemKind; status?: string; feature?: string; query?: string; limit?: number }): Item[] {
-    const where = ["i.repo_id = ?"];
+    const where = ["i.repo_id = ?", "i.deleted_at IS NULL"];
     const args: SQLInputValue[] = [o.repoId];
     const filter = (col: string, v: string | undefined) => {
       if (!v) return;
@@ -263,7 +288,7 @@ export class History {
       if (!c.mergedBranch) continue;
       const items = (
         this.db
-          .prepare("SELECT * FROM items WHERE repo_id = ? AND branch = ? AND status IN ('in_progress','in_review','open','fixing')")
+          .prepare("SELECT * FROM items WHERE repo_id = ? AND branch = ? AND deleted_at IS NULL AND status IN ('in_progress','in_review','open','fixing')")
           .all(repoId, c.mergedBranch) as Row[]
       ).map(toItem);
       for (const it of items) {
@@ -302,6 +327,9 @@ export interface ItemRecord {
   commits: string[];
   created_at: string;
   updated_at: string;
+  /** Absent in files written before versions existed: counts as 1. */
+  version?: number;
+  deleted_at?: string | null;
   steps: StepRecord[];
 }
 
@@ -326,6 +354,8 @@ export function toRecord(history: History, item: Item): ItemRecord {
     files: item.files,
     branch: item.branch,
     commits: item.commits,
+    version: item.version,
+    deleted_at: item.deleted_at ? new Date(item.deleted_at).toISOString() : null,
     created_at: new Date(item.created_at).toISOString(),
     updated_at: new Date(item.updated_at).toISOString(),
     steps: history.steps(item.id).map((s) => ({

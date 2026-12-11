@@ -19,7 +19,7 @@ Claude Code ──hooks──▶ worker (127.0.0.1) ──▶ SQLite + FTS5 ◀�
 | **Stop** | Claude's new messages are read from the transcript; the queue is compressed. |
 | **SessionEnd** | Remaining calls are processed and a session summary is written. |
 
-Claude can look further back on its own with the MCP tools `search`, `timeline`, `get_observations` and `recent_sessions`.
+Claude can look further back on its own with the MCP tools `search`, `timeline`, `get_observations` and `recent_sessions`. What a new session gets is an **index** (one line per pinned thing, open bug or feature, recent session and observation); `pin` keeps something in it, `forget` hides what is wrong (restorable for 30 days).
 
 ## Team: shared memory in the repository (`.agentmem/`)
 

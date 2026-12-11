@@ -4,6 +4,7 @@ import { z } from "zod";
 import { claudePid } from "../claude-pid.js";
 import { gitTopLevel, repoId, repoKey, repoRoot } from "../code/git.js";
 import { formatItems, History, ITEM_KINDS } from "../history/history.js";
+import { TeamFiles } from "../history/team.js";
 import type { CodeService } from "../code/service.js";
 import type { Store, WorkTouch } from "../db/store.js";
 import { registerCodeTools, type CodeToolCaller } from "./code-tools.js";
@@ -112,6 +113,7 @@ export function createMcpServer(store: Store, defaultCwd = process.cwd(), opts: 
     },
     ({ ids }) => {
       const items = store.getObservations(ids);
+      store.markUsed("observation", items.map((o) => o.id));
       return text(items.length ? items.map(full).join("\n\n") : "None of these ids exist.");
     },
   );
@@ -163,7 +165,41 @@ export function createMcpServer(store: Store, defaultCwd = process.cwd(), opts: 
       const root = gitTopLevel(defaultCwd);
       if (!root) return text("Not inside a git working tree.");
       const items = history.list({ repoId: repoId(root), kind, status, feature, query, limit: limit ?? 20 });
+      if (steps) store.markUsed("item", items.map((i) => i.id));
       return text(formatItems(items, history, steps ?? false));
+    },
+  );
+
+  // ---- lifecycle: pin, forget, restore -----------------------------------------
+  const KIND = z.enum(["observation", "item"]).describe("observation (#id from the memory index) or item (feature, decision, bug)");
+  /** A changed item is written to the team's .agentmem/ when the repository has one. */
+  const share = (kind: string, id: number) => {
+    const root = gitTopLevel(defaultCwd);
+    if (kind !== "item" || !root) return;
+    const team = new TeamFiles(root);
+    if (team.enabled()) team.exportFrom(history, repoId(root), [id]);
+  };
+
+  server.registerTool(
+    "pin",
+    {
+      description: "Pin an observation or item so every new session of this project sees it (or unpin it). For facts that must not be missed, e.g. a decision everyone must follow.",
+      inputSchema: { kind: KIND, id: z.number().int(), unpin: z.boolean().optional() },
+    },
+    ({ kind, id, unpin }) => text(store.setPinned(kind, id, !unpin) ? `${unpin ? "Unpinned" : "Pinned"} ${kind} #${id}.` : `No ${kind} #${id}.`),
+  );
+
+  server.registerTool(
+    "forget",
+    {
+      description:
+        "Forget an observation or item that is wrong or no longer true (it can be restored for 30 days with restore: true). A forgotten item is also removed for the team.",
+      inputSchema: { kind: KIND, id: z.number().int(), restore: z.boolean().optional() },
+    },
+    ({ kind, id, restore }) => {
+      const ok = restore ? store.restore(kind, id) : store.forget(kind, id);
+      if (ok) share(kind, id);
+      return text(ok ? `${restore ? "Restored" : "Forgot"} ${kind} #${id}.` : `No ${restore ? "forgotten " : ""}${kind} #${id}.`);
     },
   );
 

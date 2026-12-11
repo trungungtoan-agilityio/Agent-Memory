@@ -47,6 +47,10 @@ export interface ObservationDraft {
 
 export interface Observation extends ObservationDraft {
   id: number;
+  /** Code-map feature most of its files belong to. */
+  feature?: string | null;
+  pinned?: boolean;
+  used_at?: number | null;
   session_id: string;
   project: string;
   created_at: number;
