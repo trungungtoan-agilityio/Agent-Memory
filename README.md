@@ -108,11 +108,11 @@ agent-memory is moving to Rust, one part at a time, keeping the same data format
 | Part | Status | Measured on a 2-core Linux ride |
 |---|---|---|
 | Hook client (`agent-memory hook <event>`) | **Rust** | ~40 ms per hook instead of ~650 ms; peak memory ~2.3 MB instead of ~72 MB |
-| Code index, search, impact, guard | TypeScript (next) | |
-| Worker, MCP server | TypeScript | |
+| Code index, search, impact, guard | **Rust** (CLI: `index`, `where`, `info`, `impact`, `feature`, `map`, `glossary`) | midday (2,027 files): first index ~10 s instead of ~23 s (parsed in parallel), re-index ~0.15 s instead of ~1.4 s, ~84 MB instead of ~195 MB; same search results (10/12 in the top 5) |
+| Worker, MCP server | TypeScript (next; still uses the TS index) | |
 | Claude API calls | TypeScript | |
 
-Build the binary with `npm run build:rust` (needs [Rust](https://rustup.rs)); it is copied to `bin/agent-memory`. The hooks use it when it is there and fall back to Node otherwise. Until the worker is in Rust, the binary starts the TypeScript worker (`dist/cli.js`), or the command in `AGENT_MEMORY_WORKER_CMD` (a JSON array).
+Build the binary with `npm run build:rust` (needs [Rust](https://rustup.rs)); it is copied to `bin/agent-memory`. The hooks use it when it is there and fall back to Node otherwise. The Rust index is kept in its own file (`*.rs.db`, `parse-cache.rs.db`) until the worker moves to Rust. Until the worker is in Rust, the binary starts the TypeScript worker (`dist/cli.js`), or the command in `AGENT_MEMORY_WORKER_CMD` (a JSON array).
 
 ## Requirements
 

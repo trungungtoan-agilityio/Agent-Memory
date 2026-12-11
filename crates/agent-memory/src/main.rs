@@ -4,6 +4,13 @@ const USAGE: &str = "agent-memory (Rust) — persistent memory and a code map fo
 
 Usage:
   agent-memory hook <event>     hook entry (session-start, prompt, tool, pre-tool, stop, session-end); reads JSON on stdin
+  agent-memory index [path]       index the code of a working tree (only changed files, parsed in parallel)
+  agent-memory where <words…>     find where code lives (Vietnamese words go through the glossary)
+  agent-memory info <name>        a symbol: definition, members, uses, used by
+  agent-memory impact <name|path> what a change can break, and tests to run
+  agent-memory feature <words…>   the feature these words are about
+  agent-memory map                list features
+  agent-memory glossary [term = code words, …]
   agent-memory --version
 ";
 
@@ -20,6 +27,12 @@ fn main() {
                 let _ = std::io::stdout().write_all(out.as_bytes());
             }
             // a hook never fails the session
+        }
+        Some(cmd @ ("index" | "where" | "info" | "impact" | "feature" | "map" | "glossary")) => {
+            if let Err(e) = agent_memory::cli_code::run(cmd, &args[1..]) {
+                eprintln!("agent-memory: {e}");
+                std::process::exit(1);
+            }
         }
         Some("--version") | Some("-V") => println!("agent-memory {}", env!("CARGO_PKG_VERSION")),
         _ => {

@@ -5,6 +5,8 @@
 //! hooks and MCP tools.
 
 pub mod claude_pid;
+pub mod cli_code;
+pub mod code;
 pub mod config;
 pub mod hook;
 pub mod http;
