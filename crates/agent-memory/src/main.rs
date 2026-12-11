@@ -10,7 +10,8 @@ Usage:
   agent-memory context [path]            what a new session in this folder would get
   agent-memory search <words…>           search observations of the current project
   agent-memory index [path]              index the code of a working tree (only changed files, in parallel)
-  agent-memory where <words…> [--json]   find where code lives (Vietnamese words go through the glossary)
+  agent-memory where <words…> [--workspace] [--json]   find where code lives (Vietnamese words go through the glossary)
+  agent-memory workspace                 the repositories of this product (workspace in .agentmem/config.json)
   agent-memory info <name>               a symbol: definition, members, uses, used by
   agent-memory impact <name|path>        what a change can break, and the tests to run
   agent-memory feature <words…> [--json] the feature these words are about
@@ -62,9 +63,10 @@ fn main() {
                 });
             agent_memory::worker::run(compressor).unwrap_or_else(|e| fail(e))
         }
-        Some(cmd @ ("index" | "where" | "info" | "impact" | "feature" | "map" | "glossary")) => {
-            agent_memory::cli_code::run(cmd, rest).unwrap_or_else(|e| fail(e))
-        }
+        Some(
+            cmd @ ("index" | "where" | "info" | "impact" | "feature" | "map" | "glossary"
+            | "workspace"),
+        ) => agent_memory::cli_code::run(cmd, rest).unwrap_or_else(|e| fail(e)),
         Some(
             cmd @ ("start" | "stop" | "status" | "context" | "search" | "history" | "sync"
             | "export" | "forget" | "restore" | "pin" | "unpin" | "team" | "record"

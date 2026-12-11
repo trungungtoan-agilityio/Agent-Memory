@@ -84,6 +84,11 @@ agent-memory also keeps an index of the code itself, so Claude can find existing
   - Python: classes, methods, docstrings; FastAPI and Flask routes (with `APIRouter(prefix=…)` / `Blueprint(url_prefix=…)`), Django `path()`; pytest `test_*` and `Test*` classes.
 - **Next.js**: App Router `page` files as `PAGE /path` and `route` handlers as `GET /path`, …; Pages Router files and `pages/api` (for folders with a `next.config.*`).
 - **Requests meet routes**: `fetch(\`${API}/receipts/${id}\`, { method: "POST" })`, `axios.get(…)`, `api.post(…)`, Python `requests`/`httpx`/test-client calls and Go `http.Get`/`http.NewRequest`/resty are recorded as requests and linked to the route with the same method and path (`:id`, `{id}`, `[id]`, `<int:id>` are the same; a base-URL or `/api` prefix on one side is tolerated). So `impact` of a backend function reaches the route, the web code that calls it and the API tests that hit it.
+- **Workspace** (several repositories of one product): the team lists them in `.agentmem/config.json`:
+  ```json
+  { "workspace": { "name": "shop", "repos": ["acme/shop-api", "acme/shop-web", "acme/shop-mobile"] } }
+  ```
+  Clones next to the current one are found by their `origin`; anyone whose clones live elsewhere adds `"workspace": { "paths": ["~/work/shop-mobile"] }` to their own settings. Then `agent-memory where --workspace <words>` (MCP `where_is` with `workspace: true`) searches every repository with this one's glossary, and `impact` of a backend change also lists the web and mobile code, and the E2E/API tests, in the other repositories that call the routes it reaches. `agent-memory workspace` shows the members.
 - Links imports to files and calls to definitions: relative paths and `tsconfig` aliases (TS/JS); package paths of your module, whatever folder it lives in (Go: a package is a folder); absolute and relative modules and packages (Python, also from a sub-folder such as `backend/`).
 - Skips vendored, generated and virtualenv code: `vendor/`, `.venv/`, `.dart_tool/`, `Pods/`, migrations, `*.pb.go`, `*_pb2.py`, `*.g.dart`, `*.freezed.dart`, Flutter l10n locale files, and any file whose header says `DO NOT EDIT` / `GENERATED CODE` / `@generated`.
 - Incremental: only files whose content changed are parsed again.

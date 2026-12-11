@@ -37,6 +37,9 @@ fn param(seg: &str) -> bool {
         || seg.starts_with("(?P<")
         || seg == "*"
         || seg == "{}"
+        // literal ids in tests and examples: /receipts/42, /users/3f2b…-…
+        || (!seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))
+        || (seg.len() >= 16 && seg.chars().all(|c| c.is_ascii_hexdigit() || c == '-') && seg.chars().any(|c| c.is_ascii_digit()))
 }
 
 /// `/receipts/:id/` → `/receipts/{}`; regex anchors and empty segments dropped.
@@ -224,6 +227,9 @@ mod tests {
         assert_eq!(path_key("/receipts/:id/"), "/receipts/{}");
         assert_eq!(path_key("/receipts/{id}/pay"), "/receipts/{}/pay");
         assert_eq!(path_key("/app/[slug]/x"), "/app/{}/x");
+        assert_eq!(path_key("/receipts/42/pay"), "/receipts/{}/pay");
+        assert_eq!(path_key("/u/3f2b9c1e-7d4a-4b8e-9f00-1a2b3c4d5e6f"), "/u/{}");
+        assert_eq!(path_key("/v2/receipts"), "/v2/receipts");
         assert_eq!(path_key("^plugins/(?P<plugin_id>[a-z]+)/$"), "/plugins/{}");
         let r = route_key("POST /api/v1/receipts/:id").unwrap();
         assert_eq!(score(&r, &("POST".into(), "/api/v1/receipts/{}".into())), 2);

@@ -697,3 +697,100 @@ fn flutter_app_is_indexed_and_linked() {
         .iter()
         .any(|(k, f, _, _)| k == "request" && f == "ReceiptApi.pay"));
 }
+
+fn git_repo(dir: &Path, origin: &str, files: &[(&str, &str)]) {
+    for (p, c) in files {
+        let abs = dir.join(p);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(abs, c).unwrap();
+    }
+    for args in [vec!["init", "-q"], vec!["remote", "add", "origin", origin]] {
+        let ok = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+}
+
+#[test]
+fn a_workspace_spans_backend_web_and_mobile() {
+    let base = std::env::temp_dir().join(format!(
+        "am-ws-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    git_repo(
+        &base.join("api"),
+        "git@github.com:acme/shop-api.git",
+        &[
+            (".agentmem/config.json", r#"{ "workspace": { "name": "shop", "repos": ["acme/shop-web", "https://github.com/acme/shop-mobile"] } }"#),
+            (".agentmem/glossary.yml", "phiếu thu: receipt\n"),
+            ("routes.go", "package api\n\nfunc Register(r *gin.Engine) {\n\tr.POST(\"/api/v1/receipts/:id/pay\", payReceipt)\n}\n\nfunc payReceipt(c *gin.Context) { MarkPaid(c.Param(\"id\")) }\n\nfunc MarkPaid(id string) error { return nil }\n"),
+        ],
+    );
+    git_repo(
+        &base.join("shop-web"),
+        "https://github.com/acme/shop-web.git",
+        &[
+            ("src/receipts/pay.ts", "export const payReceipt = (id: string) => fetch(`${API}/api/v1/receipts/${id}/pay`, { method: \"POST\" });\nexport function ReceiptTotal() { return null; }\n"),
+            ("e2e/pay.spec.ts", "test('pays', async ({ request }) => { await request.post('/api/v1/receipts/1/pay'); });\n"),
+        ],
+    );
+    git_repo(
+        &base.join("mobile"),
+        "https://github.com/acme/shop-mobile",
+        &[("lib/receipt_api.dart", "class ReceiptApi {\n  Future<void> pay(String id) => dio.post('/api/v1/receipts/$id/pay');\n}\n")],
+    );
+    git_repo(
+        &base.join("other"),
+        "https://github.com/acme/blog",
+        &[("src/receipt.ts", "export const receiptOfBlog = 1;\n")],
+    );
+
+    let root = std::fs::canonicalize(base.join("api")).unwrap();
+    let names: Vec<String> = agent_memory::code::workspace::members(&root)
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert!(
+        names.contains(&"shop-web".to_string()) && names.contains(&"shop-mobile".to_string()),
+        "{names:?}"
+    );
+    assert_eq!(
+        names.len(),
+        3,
+        "{names:?}: the unrelated repository is not a member"
+    );
+    assert_eq!(names[0], "shop-api");
+
+    let mut code = CodeService::open(&root, &home).unwrap();
+    code.refresh(None).unwrap();
+    // a backend change reaches the web and mobile code that calls its route, and the e2e test
+    let text = agent_memory::code::tools::impact_text(&code, "MarkPaid", 3);
+    assert!(
+        text.contains("shop-web:src/receipts/pay.ts:1 POST /api/v1/receipts/{}/pay in payReceipt"),
+        "{text}"
+    );
+    assert!(
+        text.contains("shop-mobile:lib/receipt_api.dart:2"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Tests in other repositories to run:\n- shop-web:e2e/pay.spec.ts"),
+        "{text}"
+    );
+    // search everywhere, with this repository's glossary
+    let hits = agent_memory::code::workspace::where_everywhere(&code, "phiếu thu", 10, &[], false);
+    let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+    assert!(paths.contains(&"shop-web:src/receipts/pay.ts"), "{paths:?}");
+    assert!(
+        paths.contains(&"shop-mobile:lib/receipt_api.dart"),
+        "{paths:?}"
+    );
+    assert!(!paths.iter().any(|p| p.starts_with("blog:")));
+}
