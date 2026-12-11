@@ -1,6 +1,37 @@
-import { indexRepo, openIndex, repoRoot, type IndexReport } from "./indexer.js";
 import type { SymbolKind } from "./extract.js";
-import type { CodeIndex, SymbolHit, SymbolRow } from "./store.js";
+import { FEATURES_VERSION, rebuildFeatures } from "./features.js";
+import { Glossary, type GlossaryEntry } from "./glossary.js";
+import { indexPath, indexRepo, repoRoot, type IndexReport } from "./indexer.js";
+import type { FeatureSketch, Labeler } from "./labeler.js";
+import { foldAccents } from "./names.js";
+import { CodeIndex, type SymbolHit, type SymbolRow } from "./store.js";
+
+export interface FeatureRow {
+  id: number;
+  key: string;
+  name: string;
+  aliases: string[];
+  summary: string;
+  labeled_at: number | null;
+  files: number;
+}
+
+export interface FeatureDetail {
+  feature: FeatureRow;
+  files: string[];
+  tests: string[];
+  entries: { qualname: string; kind: string; path: string; start_line: number }[];
+  events: { kind: string; target: string }[];
+}
+
+function parseList(v: string): string[] {
+  try {
+    const x: unknown = JSON.parse(v);
+    return Array.isArray(x) ? x.map(String) : [];
+  } catch {
+    return [];
+  }
+}
 
 export interface SymbolInfo {
   symbol: SymbolRow & { path: string };
@@ -19,9 +50,18 @@ export class CodeService {
   private lastRefresh = 0;
   private refreshing: Promise<IndexReport> | null = null;
 
+  readonly glossary: Glossary;
+
   constructor(cwd: string, home?: string) {
     this.root = repoRoot(cwd);
-    this.index = openIndex(this.root, home);
+    const path = indexPath(this.root, home);
+    this.index = new CodeIndex(path);
+    this.glossary = new Glossary(Glossary.locate(this.root, path));
+  }
+
+  /** True once the working tree has been indexed at least once. */
+  isIndexed(): boolean {
+    return this.index.getMeta("indexed_at") !== undefined;
   }
 
   /** Re-index when the last pass is older than `maxAgeMs` (only changed files are parsed). */
@@ -31,15 +71,183 @@ export class CodeService {
   }
 
   refresh(onProgress?: (done: number, total: number) => void): Promise<IndexReport> {
-    this.refreshing ??= indexRepo(this.root, this.index, onProgress).finally(() => {
-      this.lastRefresh = Date.now();
-      this.refreshing = null;
-    });
+    this.refreshing ??= indexRepo(this.root, this.index, onProgress)
+      .then((report) => {
+        const stale = this.index.getMeta("features_version") !== FEATURES_VERSION;
+        if (report.parsed || report.removed || stale) rebuildFeatures(this.index);
+        this.glossary.reload();
+        return report;
+      })
+      .finally(() => {
+        this.lastRefresh = Date.now();
+        this.refreshing = null;
+      });
     return this.refreshing;
   }
 
+  /** Code words the glossary and feature aliases add for a query. */
+  expand(query: string): { expansions: string[]; features: FeatureRow[]; glossary: GlossaryEntry[] } {
+    const glossary = this.glossary.matches(query);
+    const folded = ` ${foldAccents(query).replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+    const features = this.features().filter((f) =>
+      // aliases only: the English name is made of code words the search already matches
+      f.aliases.some((a) => {
+        const k = foldAccents(a).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        return k.length > 1 && folded.includes(` ${k} `);
+      }),
+    );
+    const expansions = [...glossary.flatMap((g) => g.code), ...features.map((f) => f.key.replaceAll("-", " "))];
+    return { expansions: [...new Set(expansions)], features, glossary };
+  }
+
+  /**
+   * Find code by words. Vietnamese or product words are translated through
+   * the glossary and feature aliases; hits inside a matching feature rank higher.
+   */
   whereIs(query: string, opts: { limit?: number; kinds?: SymbolKind[]; includeTests?: boolean; expansions?: string[] } = {}): SymbolHit[] {
-    return this.index.whereIs(query, opts);
+    const { expansions, features } = this.expand(query);
+    const limit = opts.limit ?? 20;
+    const hits = this.index.whereIs(query, { ...opts, limit: limit * 2, expansions: [...(opts.expansions ?? []), ...expansions] });
+    if (features.length) {
+      const inFeature = new Set(
+        (
+          this.index.db
+            .prepare(`SELECT file_id FROM feature_files WHERE feature_id IN (${features.map(() => "?").join(",")})`)
+            .all(...features.map((f) => f.id)) as { file_id: number }[]
+        ).map((r) => r.file_id),
+      );
+      for (const h of hits) if (inFeature.has(h.file_id)) h.score += 1.5;
+      hits.sort((a, b) => b.score - a.score);
+    }
+    return hits.slice(0, limit);
+  }
+
+  // ---- features ---------------------------------------------------------------
+
+  features(): FeatureRow[] {
+    return (
+      this.index.db
+        .prepare(
+          `SELECT f.*, COUNT(ff.file_id) AS files FROM features f LEFT JOIN feature_files ff ON ff.feature_id = f.id
+           GROUP BY f.id ORDER BY files DESC, f.key`,
+        )
+        .all() as unknown as (Omit<FeatureRow, "aliases"> & { aliases: string })[]
+    ).map((r) => ({ ...r, aliases: parseList(r.aliases) }));
+  }
+
+  /** What a feature is made of: files, entry points, tests, events. */
+  featureDetail(featureId: number, limit = 15): FeatureDetail | undefined {
+    const f = this.features().find((x) => x.id === featureId);
+    if (!f) return undefined;
+    const db = this.index.db;
+    const files = db
+      .prepare(
+        `SELECT fi.path, fi.is_test, (SELECT COUNT(*) FROM edges e WHERE e.target_file_id = fi.id AND e.file_id != fi.id) AS inbound
+         FROM feature_files ff JOIN files fi ON fi.id = ff.file_id WHERE ff.feature_id = ? ORDER BY fi.is_test, inbound DESC, fi.path`,
+      )
+      .all(featureId) as unknown as { path: string; is_test: number; inbound: number }[];
+    const entries = db
+      .prepare(
+        `SELECT s.qualname, s.kind, fi.path, s.start_line FROM symbols s JOIN files fi ON fi.id = s.file_id
+         JOIN feature_files ff ON ff.file_id = fi.id
+         WHERE ff.feature_id = ? AND fi.is_test = 0 AND (s.kind IN ('route','component','class') OR (s.exported = 1 AND s.kind = 'function'))
+         ORDER BY CASE s.kind WHEN 'route' THEN 0 WHEN 'class' THEN 1 WHEN 'component' THEN 2 ELSE 3 END, fi.path, s.start_line LIMIT ?`,
+      )
+      .all(featureId, limit * 2) as unknown as { qualname: string; kind: string; path: string; start_line: number }[];
+    const events = db
+      .prepare(
+        `SELECT DISTINCT e.kind, e.target FROM edges e JOIN feature_files ff ON ff.file_id = e.file_id
+         WHERE ff.feature_id = ? AND e.kind IN ('emit','listen') ORDER BY e.target`,
+      )
+      .all(featureId) as unknown as { kind: string; target: string }[];
+    return {
+      feature: f,
+      files: files.filter((x) => !x.is_test).slice(0, limit).map((x) => x.path),
+      tests: files.filter((x) => x.is_test).slice(0, limit).map((x) => x.path),
+      entries,
+      events,
+    };
+  }
+
+  /** Features that match the words, best first: by name/alias, glossary, then code hits. */
+  findFeature(query: string, limit = 3): FeatureDetail[] {
+    const { features: named } = this.expand(query);
+    const scores = new Map<number, number>();
+    for (const f of named) scores.set(f.id, (scores.get(f.id) ?? 0) + 10);
+    const hits = this.whereIs(query, { limit: 40 });
+    const featureOf = this.index.db.prepare("SELECT feature_id FROM feature_files WHERE file_id = ?");
+    for (const h of hits) {
+      const row = featureOf.get(h.file_id) as { feature_id: number } | undefined;
+      if (row) scores.set(row.feature_id, (scores.get(row.feature_id) ?? 0) + Math.max(0, h.score));
+    }
+    return [...scores.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([id]) => this.featureDetail(id)!)
+      .filter(Boolean);
+  }
+
+  /** One line per feature, biggest first, within a rough token budget. */
+  featureMap(tokenBudget = 1500): string {
+    const lines: string[] = [];
+    let used = 0;
+    for (const f of this.features()) {
+      const aliases = f.aliases.length ? ` (${f.aliases.slice(0, 3).join(", ")})` : "";
+      const line = `- ${f.name}${aliases} — ${f.files} files [${f.key}]`;
+      used += Math.ceil(line.length / 4);
+      if (used > tokenBudget) {
+        lines.push(`- … ${this.features().length - lines.length} more (use find_feature)`);
+        break;
+      }
+      lines.push(line);
+    }
+    return lines.join("\n");
+  }
+
+  /** Sketches of features for the labeler: unlabeled ones only unless `all`. */
+  sketches(all = false): FeatureSketch[] {
+    const db = this.index.db;
+    return this.features()
+      .filter((f) => all || f.labeled_at == null)
+      .map((f) => {
+        const paths = (
+          db.prepare("SELECT fi.path FROM feature_files ff JOIN files fi ON fi.id = ff.file_id WHERE ff.feature_id = ? ORDER BY fi.is_test, fi.path LIMIT 12").all(f.id) as { path: string }[]
+        ).map((r) => r.path);
+        const symbols = (
+          db
+            .prepare(
+              `SELECT DISTINCT s.name FROM symbols s JOIN feature_files ff ON ff.file_id = s.file_id JOIN files fi ON fi.id = s.file_id
+               WHERE ff.feature_id = ? AND fi.is_test = 0 AND s.kind IN ('class','component','function','method','interface','type')
+               ORDER BY s.exported DESC, s.kind LIMIT 20`,
+            )
+            .all(f.id) as { name: string }[]
+        ).map((r) => r.name);
+        const routes = (
+          db.prepare("SELECT s.name FROM symbols s JOIN feature_files ff ON ff.file_id = s.file_id WHERE ff.feature_id = ? AND s.kind = 'route' LIMIT 10").all(f.id) as { name: string }[]
+        ).map((r) => r.name);
+        const events = (
+          db.prepare("SELECT DISTINCT e.target FROM edges e JOIN feature_files ff ON ff.file_id = e.file_id WHERE ff.feature_id = ? AND e.kind IN ('emit','listen') LIMIT 10").all(f.id) as { target: string }[]
+        ).map((r) => r.target);
+        return { key: f.key, paths, symbols, routes, events };
+      });
+  }
+
+  /** Name features and grow the glossary with a labeler, in batches. */
+  async labelFeatures(labeler: Labeler, opts: { all?: boolean; batch?: number } = {}): Promise<{ labeled: number; glossaryAdded: number }> {
+    const sketches = this.sketches(opts.all);
+    const batch = opts.batch ?? 20;
+    let labeled = 0;
+    let glossaryAdded = 0;
+    const update = this.index.db.prepare("UPDATE features SET name = ?, aliases = ?, summary = ?, labeled_at = ? WHERE key = ?");
+    for (let i = 0; i < sketches.length; i += batch) {
+      const result = await labeler.label(sketches.slice(i, i + batch));
+      for (const f of result.features) {
+        update.run(f.name, JSON.stringify(f.aliases), f.summary, Date.now(), f.key);
+        labeled++;
+      }
+      glossaryAdded += this.glossary.add(result.glossary);
+    }
+    return { labeled, glossaryAdded };
   }
 
   /** Definition, members, what it uses and what uses it (direct only). */
@@ -101,6 +309,22 @@ export function formatInfo(items: SymbolInfo[]): string {
           ? `Used by (${usedBy.length}${usedBy.length >= 30 ? "+" : ""}):\n${usedBy.map((u) => `- ${u.path}:${u.line} ${u.kind} from ${u.from}`).join("\n")}`
           : "Used by: nothing found in the index.",
       );
+      return out.join("\n");
+    })
+    .join("\n\n");
+}
+
+export function formatFeatures(items: FeatureDetail[]): string {
+  if (!items.length) return "No matching feature.";
+  return items
+    .map(({ feature: f, files, tests, entries, events }) => {
+      const out = [`## ${f.name} [${f.key}] — ${f.files} files`];
+      if (f.aliases.length) out.push(`Also called: ${f.aliases.join(", ")}`);
+      if (f.summary) out.push(f.summary);
+      if (entries.length) out.push(`Entry points:\n${entries.slice(0, 12).map((e) => `- ${e.path}:${e.start_line} [${e.kind}] ${e.qualname}`).join("\n")}`);
+      out.push(`Files:\n${files.map((p) => `- ${p}`).join("\n")}`);
+      if (tests.length) out.push(`Tests:\n${tests.map((p) => `- ${p}`).join("\n")}`);
+      if (events.length) out.push(`Events: ${events.map((e) => `${e.kind} ${e.target}`).join(", ")}`);
       return out.join("\n");
     })
     .join("\n\n");

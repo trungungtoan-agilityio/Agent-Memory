@@ -38,6 +38,21 @@ node dist/cli.js info ReceiptService
 
 Indexes live in `~/.recall-mem/code/`, one per working tree.
 
+### Features and the glossary (Vietnamese / product words)
+
+Files are grouped into **features** from their folders and file names (`src/receipts/*`, `ReceiptForm.tsx`, `useReceipt.ts` → *receipt*). `recall-mem map --label` asks Claude to name each feature and give the words the team uses for it (`aliasLanguage`, default Vietnamese), and to propose **glossary** entries such as `phiếu thu: receipt`.
+
+- Searches translate those words: `where_is "tạo phiếu thu"` finds `ReceiptService.createReceipt`.
+- MCP: `find_feature` (files, entry points, tests, events of the feature a request is about), `feature_map`, `glossary` (look up / add).
+- A new session gets a short feature map (`codeMap.contextTokens`, default 1200) with a reminder to use these tools before grepping or writing new code.
+- The glossary is a plain file anyone can edit: `.agentmem/glossary.yml` in the repo when it exists (shared with the team), else next to the personal index.
+
+```bash
+node dist/cli.js map --label                  # name features, grow the glossary (Claude API)
+node dist/cli.js feature đăng ký học
+node dist/cli.js glossary "phiếu thu = receipt, payment receipt"
+```
+
 ## Requirements
 
 - Node.js **22.13+** (uses the built-in `node:sqlite`; no native modules)

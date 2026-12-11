@@ -57,6 +57,23 @@ export const CODE_MIGRATIONS: string[] = [
   CREATE INDEX idx_edges_target_symbol ON edges(target_symbol_id);
   CREATE INDEX idx_edges_target_file ON edges(target_file_id);
   `,
+  // 2: features (groups of files) with names people use for them
+  `
+  CREATE TABLE features (
+    id          INTEGER PRIMARY KEY,
+    key         TEXT NOT NULL UNIQUE,      -- stable id from the folder or name, e.g. "receipts"
+    name        TEXT NOT NULL,             -- English name
+    aliases     TEXT NOT NULL DEFAULT '[]',-- JSON: other names (Vietnamese, product terms)
+    summary     TEXT NOT NULL DEFAULT '',
+    labeled_at  INTEGER                    -- when Claude last named it; NULL = never
+  );
+  CREATE TABLE feature_files (
+    feature_id  INTEGER NOT NULL REFERENCES features(id) ON DELETE CASCADE,
+    file_id     INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    PRIMARY KEY (feature_id, file_id)
+  );
+  CREATE INDEX idx_feature_files_file ON feature_files(file_id);
+  `,
 ];
 
 export function migrateCode(db: DatabaseSync): void {

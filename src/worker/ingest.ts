@@ -4,7 +4,11 @@ import { isSkippedTool, type Settings } from "../config.js";
 import type { Store } from "../db/store.js";
 import { cleanValue, isFullyPrivate, stripPrivate } from "../privacy.js";
 import { projectFor } from "../project.js";
+import type { CodeService } from "../code/service.js";
 import type { Processor } from "./processor.js";
+
+/** Opens the code map of the working tree holding a folder, or null when there is none yet. */
+export type CodeProvider = (cwd: string) => CodeService | null;
 
 /**
  * Claude Code hook payloads (the JSON a hook gets on stdin). Only the fields
@@ -28,14 +32,15 @@ export interface Ingest {
 }
 
 /** What the worker does with each hook event. Pure enough to test without HTTP. */
-export function createIngest(store: Store, processor: Processor, settings: Settings): Ingest {
+export function createIngest(store: Store, processor: Processor, settings: Settings, codeFor?: CodeProvider): Ingest {
   const session = (id: string, cwd: string) => store.upsertSession(id, projectFor(cwd), cwd);
 
   return {
     sessionStart(body) {
       const p = SessionStartPayload.parse(body);
       const s = session(p.session_id, p.cwd);
-      return { context: buildContext(store, s.project, settings.context) };
+      const memory = buildContext(store, s.project, settings.context);
+      return { context: [memory, codeMapContext(codeFor?.(p.cwd) ?? null, settings)].filter(Boolean).join("\n\n") };
     },
 
     prompt(body) {
@@ -70,4 +75,14 @@ export function createIngest(store: Store, processor: Processor, settings: Setti
       return { ok: true };
     },
   };
+}
+
+/** The feature map of the working tree, when it has been indexed. */
+function codeMapContext(code: CodeService | null, settings: Settings): string {
+  if (!code || settings.codeMap.contextTokens === 0 || !code.isIndexed()) return "";
+  const map = code.featureMap(settings.codeMap.contextTokens);
+  if (!map) return "";
+  return `# Code map of this repository (recall-mem)
+Before searching files or writing new code, use the recall-mem tools: find_feature (accepts Vietnamese or product words), where_is, symbol_info.
+${map}`;
 }

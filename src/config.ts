@@ -30,6 +30,15 @@ export const SettingsSchema = z.object({
     .default({ summaries: 5, observations: 30, tokenBudget: 4000 }),
   /** How many times a failed compression batch is retried. */
   maxAttempts: z.number().int().min(1).default(3),
+  /** Code map: feature names and glossary. */
+  codeMap: z
+    .object({
+      /** Language of feature aliases and glossary terms Claude proposes. */
+      aliasLanguage: z.string().default("Vietnamese"),
+      /** Budget for the feature map given to a new session, in tokens. */
+      contextTokens: z.number().int().min(0).default(1200),
+    })
+    .default({ aliasLanguage: "Vietnamese", contextTokens: 1200 }),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;
