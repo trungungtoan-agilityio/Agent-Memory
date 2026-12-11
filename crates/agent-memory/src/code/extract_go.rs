@@ -474,7 +474,73 @@ impl<'a> Go<'a> {
             }
         }
         // routes: r.GET("/x", h), http.HandleFunc("POST /x", h), mux.HandleFunc("/x", h).Methods("POST")
-        if ROUTE_METHODS.contains(&name.as_str()) && operand.is_some() {
+        // requests: http.Get(url), http.NewRequest("POST", url, body), client.R().Post("/x")
+        let url_at = |i: usize| -> Option<String> {
+            let a = args.get(i)?;
+            let raw = match a.kind() {
+                "interpreted_string_literal" | "raw_string_literal" => self.string(Some(*a))?,
+                "binary_expression" => {
+                    let t = self.out.text(*a);
+                    t.split('+')
+                        .map(|p| {
+                            let p = p.trim();
+                            if p.starts_with('"') && p.ends_with('"') && p.len() >= 2 {
+                                p[1..p.len() - 1].to_string()
+                            } else {
+                                "{}".to_string()
+                            }
+                        })
+                        .collect()
+                }
+                "call_expression" if self.out.text(*a).starts_with("fmt.Sprintf") => {
+                    let f = a
+                        .child_by_field_name("arguments")
+                        .and_then(|x| x.named_child(0));
+                    self.string(f)?
+                        .replace("%s", "{}")
+                        .replace("%d", "{}")
+                        .replace("%v", "{}")
+                }
+                _ => return None,
+            };
+            super::api::clean_url(&raw)
+        };
+        let request = match name.as_str() {
+            "NewRequest" | "NewRequestWithContext" => {
+                let (mi, ui) = if name == "NewRequest" { (0, 1) } else { (1, 2) };
+                let m = args.get(mi).and_then(|a| {
+                    let t = self.out.text(*a);
+                    t.strip_prefix("http.Method")
+                        .map(|m| m.to_uppercase())
+                        .or_else(|| self.string(Some(*a)))
+                });
+                m.zip(url_at(ui))
+            }
+            // one argument: http.Get(url), resty's R().Get("/x"); http.Post(url, "application/json", body).
+            // Two with a handler is a route: chi's r.Get("/x", h).
+            "Get" | "Post" | "Put" | "Patch" | "Delete" | "Head" if operand.is_some() => {
+                let post3 = name == "Post"
+                    && args.len() == 3
+                    && args
+                        .get(1)
+                        .is_some_and(|a| a.kind() == "interpreted_string_literal");
+                if args.len() == 1 || post3 {
+                    url_at(0).map(|u| (name.to_uppercase(), u))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((m, u)) = &request {
+            self.out
+                .edge(scope, "request", &format!("{m} {u}"), node, None);
+        }
+        if ROUTE_METHODS.contains(&name.as_str())
+            && operand.is_some()
+            && request.is_none()
+            && args.len() >= 2
+        {
             if let Some(path) = first
                 .clone()
                 .filter(|p| p.starts_with('/') || p.contains(" /"))

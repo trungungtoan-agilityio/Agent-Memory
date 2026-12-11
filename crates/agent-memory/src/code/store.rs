@@ -491,8 +491,41 @@ impl CodeIndex {
                 }
                 update.execute(params![fid, sid, id])?;
             }
+            // requests meet routes by method and path (best match; ties: the first)
+            let routes: Vec<(i64, i64, (String, String))> = {
+                let mut st = self
+                    .db
+                    .prepare("SELECT id, file_id, name FROM symbols WHERE kind = 'route'")?;
+                let rows = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?;
+                rows.filter_map(|r| r.ok())
+                    .filter_map(|(id, f, n)| super::api::route_key(&n).map(|k| (id, f, k)))
+                    .collect()
+            };
+            for (id, _, kind, target, _) in &edges {
+                if kind != "request" {
+                    continue;
+                }
+                let hit = super::api::route_key(target).and_then(|req| {
+                    routes
+                        .iter()
+                        .map(|r| (super::api::score(&r.2, &req), r))
+                        .filter(|(s, _)| *s > 0)
+                        .max_by_key(|(s, r)| (*s, -r.0))
+                        .map(|(_, r)| r)
+                });
+                if hit.is_some() {
+                    resolved += 1;
+                }
+                update.execute(params![hit.map(|h| h.1), hit.map(|h| h.0), id])?;
+            }
             for (id, file_id, kind, target, _) in &edges {
-                if kind == "import" {
+                if kind == "import" || kind == "request" {
                     continue;
                 }
                 let name = target.rsplit('.').next().unwrap_or(target);

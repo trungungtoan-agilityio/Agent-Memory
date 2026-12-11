@@ -26,3 +26,11 @@ Examples:
 Found and fixed during the pilot: `@mock.patch("pkg.name")` was read as a `PATCH` route (1,090 false routes in saleor); a route path must now start with `/`.
 
 Known limits: GraphQL resolvers are not routes yet (see the API-contract step); calls are linked by name, so a function and a method with the same name in one file can be confused.
+
+## Requests and routes (P1.3)
+
+| Repository | Requests found | Linked to a route in the repo | Next.js pages |
+|---|---|---|---|
+| midday (Next.js + tRPC + OpenAPI-Hono, 2,027 files, 7.9 s) | 43 | 4 | 93 |
+
+Most of midday's requests go to outside APIs (GitHub, banking providers, fonts) and are rightly left unlinked; its own API is called through tRPC and declared with `createRoute()`, which the API-contract step will read.

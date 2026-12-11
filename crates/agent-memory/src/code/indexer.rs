@@ -367,6 +367,14 @@ pub fn index_repo(
         c.put_many(&fresh, now).map_err(|e| e.to_string())?;
     }
 
+    // routes that come from where a file lives (Next.js), not from its text
+    let next = super::api::next_roots(&files);
+    if !next.is_empty() {
+        for (i, x) in ready.iter_mut() {
+            super::api::next_routes(&changed[*i].path, &next, x);
+        }
+    }
+
     // write in batches (short write transactions: other processes may read)
     ready.sort_by_key(|(i, _)| *i);
     for chunk in ready.chunks(500) {

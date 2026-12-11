@@ -92,6 +92,23 @@ impl<'a> Py<'a> {
         )
     }
 
+    /// A URL with f-string parts as `{}`.
+    fn url_text(&self, n: Node) -> Option<String> {
+        if n.kind() != "string" {
+            return None;
+        }
+        Some(
+            Out::named(n)
+                .iter()
+                .map(|p| match p.kind() {
+                    "string_content" => self.out.text(*p).to_string(),
+                    "interpolation" => "{}".to_string(),
+                    _ => String::new(),
+                })
+                .collect(),
+        )
+    }
+
     fn docstring(&self, def: Node) -> String {
         let Some(body) = def.child_by_field_name("body") else {
             return String::new();
@@ -433,6 +450,23 @@ impl<'a> Py<'a> {
                         );
                         self.out.edge(Some(route), "handles", &hn, *h, None);
                     }
+                }
+            }
+            // requests: requests.post(f"{BASE}/receipts/{id}"), client.get("/api/v1/items") in tests
+            if obj.is_some() && matches!(name.as_str(), "get" | "post" | "put" | "patch" | "delete")
+            {
+                if let Some(path) = args
+                    .first()
+                    .and_then(|a| self.url_text(*a))
+                    .and_then(|u| super::api::clean_url(&u))
+                {
+                    self.out.edge(
+                        scope,
+                        "request",
+                        &format!("{} {path}", name.to_uppercase()),
+                        node,
+                        None,
+                    );
                 }
             }
             if obj.is_some() && (EMIT.contains(&name.as_str()) || LISTEN.contains(&name.as_str())) {
