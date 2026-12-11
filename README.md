@@ -89,6 +89,21 @@ agent-memory also keeps an index of the code itself, so Claude can find existing
   { "workspace": { "name": "shop", "repos": ["acme/shop-api", "acme/shop-web", "acme/shop-mobile"] } }
   ```
   Clones next to the current one are found by their `origin`; anyone whose clones live elsewhere adds `"workspace": { "paths": ["~/work/shop-mobile"] }` to their own settings. Then `agent-memory where --workspace <words>` (MCP `where_is` with `workspace: true`) searches every repository with this one's glossary, and `impact` of a backend change also lists the web and mobile code, and the E2E/API tests, in the other repositories that call the routes it reaches. `agent-memory workspace` shows the members.
+- **Impact of a whole branch** (`agent-memory impact --diff [base]`, MCP `impact` with `diff`): the symbols each changed hunk falls in (uncommitted edits too; deleted files listed), then everything they reach (callers, routes, screens, events, other repositories of the workspace) and a checklist of tests to run, as Markdown. Methods changed behind an interface count for callers of the interface.
+- **Pull-request comment** (GitHub Action in this repository): add `.github/workflows/impact.yml`
+  ```yaml
+  name: impact
+  on: pull_request
+  permissions: { contents: read, pull-requests: write }
+  jobs:
+    impact:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+          with: { fetch-depth: 0 }
+        - uses: trungungtoan-agilityio/Agent-Memory@main
+  ```
+  The comment is updated on every push (one comment per pull request) and the report is also in the job summary. Inputs: `base`, `comment`, `working-directory`, `version`.
 - Links imports to files and calls to definitions: relative paths and `tsconfig` aliases (TS/JS); package paths of your module, whatever folder it lives in (Go: a package is a folder); absolute and relative modules and packages (Python, also from a sub-folder such as `backend/`).
 - Skips vendored, generated and virtualenv code: `vendor/`, `.venv/`, `.dart_tool/`, `Pods/`, migrations, `*.pb.go`, `*_pb2.py`, `*.g.dart`, `*.freezed.dart`, Flutter l10n locale files, and any file whose header says `DO NOT EDIT` / `GENERATED CODE` / `@generated`.
 - Incremental: only files whose content changed are parsed again.
