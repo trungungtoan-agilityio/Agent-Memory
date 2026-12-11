@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-start",
+            "command": "if [ -x \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" ]; then \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" hook session-start; else node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-start; fi",
             "timeout": 15
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook prompt",
+            "command": "if [ -x \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" ]; then \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" hook prompt; else node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook prompt; fi",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook pre-tool",
+            "command": "if [ -x \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" ]; then \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" hook pre-tool; else node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook pre-tool; fi",
             "timeout": 10
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook tool",
+            "command": "if [ -x \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" ]; then \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" hook tool; else node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook tool; fi",
             "timeout": 10
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook stop",
+            "command": "if [ -x \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" ]; then \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" hook stop; else node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook stop; fi",
             "timeout": 10
           }
         ]
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-end",
+            "command": "if [ -x \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" ]; then \"${CLAUDE_PLUGIN_ROOT}/bin/agent-memory\" hook session-end; else node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-end; fi",
             "timeout": 10
           }
         ]

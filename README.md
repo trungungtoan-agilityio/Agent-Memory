@@ -101,6 +101,19 @@ node dist/cli.js feature đăng ký học
 node dist/cli.js glossary "phiếu thu = receipt, payment receipt"
 ```
 
+## Rust (in progress)
+
+agent-memory is moving to Rust, one part at a time, keeping the same data formats, CLI, hooks and MCP tools (`crates/agent-memory`).
+
+| Part | Status | Measured on a 2-core Linux ride |
+|---|---|---|
+| Hook client (`agent-memory hook <event>`) | **Rust** | ~40 ms per hook instead of ~650 ms; peak memory ~2.3 MB instead of ~72 MB |
+| Code index, search, impact, guard | TypeScript (next) | |
+| Worker, MCP server | TypeScript | |
+| Claude API calls | TypeScript | |
+
+Build the binary with `npm run build:rust` (needs [Rust](https://rustup.rs)); it is copied to `bin/agent-memory`. The hooks use it when it is there and fall back to Node otherwise. Until the worker is in Rust, the binary starts the TypeScript worker (`dist/cli.js`), or the command in `AGENT_MEMORY_WORKER_CMD` (a JSON array).
+
 ## Requirements
 
 - Node.js **22.13+** (uses the built-in `node:sqlite`; no native modules)

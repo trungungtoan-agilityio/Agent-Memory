@@ -1,0 +1,10 @@
+//! agent-memory: persistent memory and a code map for Claude Code.
+//!
+//! This crate replaces the TypeScript implementation step by step, keeping
+//! the same data formats (SQLite schema, `.agentmem/`) and the same CLI,
+//! hooks and MCP tools.
+
+pub mod claude_pid;
+pub mod config;
+pub mod hook;
+pub mod http;
