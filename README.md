@@ -110,7 +110,7 @@ agent-memory is moving to Rust, one part at a time, keeping the same data format
 | Hook client (`agent-memory hook <event>`) | **Rust** | ~40 ms per hook instead of ~650 ms; peak memory ~2.3 MB instead of ~72 MB |
 | Code index, search, impact, guard | **Rust** (CLI: `index`, `where`, `info`, `impact`, `feature`, `map`, `glossary`) | midday (2,027 files): first index ~10 s instead of ~23 s (parsed in parallel), re-index ~0.15 s instead of ~1.4 s, ~84 MB instead of ~195 MB; same search results (10/12 in the top 5) |
 | Worker, MCP server | **Rust** (`agent-memory worker`, `agent-memory mcp`; opt in with `AGENT_MEMORY_WORKER_CMD`, default switches in phase 5) | 4 sessions on midday: ~103 MB in all instead of ~541 MB (each MCP process ~6 MB instead of ~82 MB); first answer ~14 s instead of ~32 s |
-| Claude API calls | TypeScript (next); the Rust worker queues events until then | |
+| Claude API calls | **Rust** (HTTPS with rustls; structured outputs, refusal fallbacks, retries on 429/5xx) for the worker's compressor and `map --label` | credentials: `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` (no `ant auth login` profile yet) |
 
 Build the binary with `npm run build:rust` (needs [Rust](https://rustup.rs)); it is copied to `bin/agent-memory`. The hooks use it when it is there and fall back to Node otherwise. The Rust index is kept in its own file (`*.rs.db`, `parse-cache.rs.db`) until the worker moves to Rust. Until the worker is in Rust, the binary starts the TypeScript worker (`dist/cli.js`), or the command in `AGENT_MEMORY_WORKER_CMD` (a JSON array).
 

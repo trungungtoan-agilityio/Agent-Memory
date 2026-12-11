@@ -9,7 +9,7 @@ Usage:
   agent-memory info <name>        a symbol: definition, members, uses, used by
   agent-memory impact <name|path> what a change can break, and tests to run
   agent-memory feature <words…>   the feature these words are about
-  agent-memory map                list features
+  agent-memory map [--label] [--all]  list features; --label names them with Claude (+ glossary)
   agent-memory glossary [term = code words, …]
   agent-memory worker            run the worker (Rust) in the foreground
   agent-memory mcp               run the MCP server on stdio
@@ -43,7 +43,15 @@ fn main() {
             }
         }
         Some("worker") => {
-            if let Err(e) = agent_memory::worker::run(None) {
+            // the compressor needs Claude credentials; without them events are queued
+            let compressor = agent_memory::config::load_settings()
+                .ok()
+                .and_then(|s| agent_memory::claude::Claude::from_env(&s.model, &s.effort))
+                .map(|c| {
+                    std::sync::Arc::new(agent_memory::claude::ClaudeCompressor(c))
+                        as std::sync::Arc<dyn agent_memory::worker::compressor::Compressor>
+                });
+            if let Err(e) = agent_memory::worker::run(compressor) {
                 eprintln!("agent-memory: {e}");
                 std::process::exit(1);
             }

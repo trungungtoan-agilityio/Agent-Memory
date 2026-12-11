@@ -601,3 +601,63 @@ pub fn format_features(items: &[FeatureDetail]) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
+
+// ---- labelling (feature names, Vietnamese aliases, glossary) ---------------------
+
+/// Labels for a batch of feature sketches: (key, label) pairs and glossary entries.
+pub type LabelFn<'a> =
+    &'a dyn Fn(&[crate::claude::Sketch]) -> Result<(Vec<(String, Label)>, Vec<Entry>), String>;
+
+impl CodeService {
+    /// What the labeler sees of each feature: unlabeled ones only unless `all`.
+    pub fn sketches(&self, all: bool) -> Vec<crate::claude::Sketch> {
+        let db = &self.index.db;
+        let col = |sql: &str, id: i64| -> Vec<String> {
+            db.prepare(sql)
+                .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect())
+                .unwrap_or_default()
+        };
+        self.features()
+            .into_iter()
+            .filter(|f| all || f.labeled_at.is_none())
+            .map(|f| crate::claude::Sketch {
+                paths: col("SELECT fi.path FROM feature_files ff JOIN files fi ON fi.id = ff.file_id WHERE ff.feature_id = ? ORDER BY fi.is_test, fi.path LIMIT 12", f.id),
+                symbols: col(
+                    "SELECT DISTINCT s.name FROM symbols s JOIN feature_files ff ON ff.file_id = s.file_id JOIN files fi ON fi.id = s.file_id
+                     WHERE ff.feature_id = ? AND fi.is_test = 0 AND s.kind IN ('class','component','function','method','interface','type')
+                     ORDER BY s.exported DESC, s.kind LIMIT 20",
+                    f.id,
+                ),
+                routes: col("SELECT s.name FROM symbols s JOIN feature_files ff ON ff.file_id = s.file_id WHERE ff.feature_id = ? AND s.kind = 'route' LIMIT 10", f.id),
+                events: col("SELECT DISTINCT e.target FROM edges e JOIN feature_files ff ON ff.file_id = e.file_id WHERE ff.feature_id = ? AND e.kind IN ('emit','listen') LIMIT 10", f.id),
+                key: f.key,
+            })
+            .collect()
+    }
+
+    /// Name features in batches of 20 and grow the glossary; team files when enabled.
+    pub fn label_features(&mut self, label: LabelFn, all: bool) -> Result<(usize, usize), String> {
+        let sketches = self.sketches(all);
+        let (mut labeled, mut added) = (0, 0);
+        for batch in sketches.chunks(20) {
+            let (features, glossary) = label(batch)?;
+            for (key, l) in &features {
+                self.index
+                    .db
+                    .execute(
+                        "UPDATE features SET name = ?, aliases = ?, summary = ?, labeled_at = ? WHERE key = ?",
+                        params![l.name, serde_json::to_string(&l.aliases).unwrap_or_default(), l.summary, now_ms(), key],
+                    )
+                    .map_err(|e| e.to_string())?;
+                labeled += 1;
+            }
+            let team = crate::memory::team::TeamFiles::new(&self.root);
+            if team.enabled() && !features.is_empty() {
+                team.write_features(&features.iter().cloned().collect())
+                    .map_err(|e| e.to_string())?;
+            }
+            added += self.add_glossary(&glossary);
+        }
+        Ok((labeled, added))
+    }
+}

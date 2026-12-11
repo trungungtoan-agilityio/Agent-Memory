@@ -1,0 +1,230 @@
+//! The Claude API client against a fake API: request shape, replies, errors.
+
+use agent_memory::claude::{label, Claude, ClaudeCompressor, Sketch};
+use agent_memory::memory::store::{Prompt, RawEvent};
+use agent_memory::worker::compressor::{CompressError, Compressor};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::sync::{Arc, Mutex};
+
+/// A fake API: answers each request with the next scripted (status, body); records requests.
+fn fake_api(
+    script: Vec<(u16, Value)>,
+) -> (String, Arc<Mutex<Vec<(Vec<(String, String)>, Value)>>>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        let mut script = script.into_iter();
+        for mut req in server.incoming_requests() {
+            let headers = req
+                .headers()
+                .iter()
+                .map(|h| {
+                    (
+                        h.field.as_str().to_string().to_lowercase(),
+                        h.value.as_str().to_string(),
+                    )
+                })
+                .collect();
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            log.lock()
+                .unwrap()
+                .push((headers, serde_json::from_str(&body).unwrap_or(Value::Null)));
+            let (status, reply) = script.next().unwrap_or((500, json!({})));
+            let mut res =
+                tiny_http::Response::from_string(reply.to_string()).with_status_code(status);
+            if status == 429 {
+                res = res.with_header(tiny_http::Header::from_bytes("retry-after", "0").unwrap());
+            }
+            let _ = req.respond(res);
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), seen)
+}
+
+fn reply(v: Value) -> (u16, Value) {
+    (
+        200,
+        json!({ "stop_reason": "end_turn", "content": [{ "type": "text", "text": v.to_string() }] }),
+    )
+}
+
+fn event() -> RawEvent {
+    RawEvent {
+        id: 7,
+        session_id: "s".into(),
+        tool_name: "Edit".into(),
+        input: "{}".into(),
+        output: "ok".into(),
+        created_at: 0,
+    }
+}
+
+#[test]
+fn compressor_sends_a_structured_request_and_cleans_the_answer() {
+    let answer = json!({
+        "observations": [{ "type": "change", "title": "T", "narrative": "N", "facts": [], "concepts": ["DB"], "files": [] }],
+        "items": [{ "kind": "decision", "title": "Use FTS5", "status": "accepted", "summary": "", "details": { "context": "", "decision": "FTS5", "reasons": "no server", "alternatives": "", "symptom": "", "cause": "", "fix": "", "test": "" }, "files": [] }],
+        "updates": [{ "id": 99, "status": "fixed", "note": "unknown id" }]
+    });
+    let (base, seen) = fake_api(vec![reply(answer)]);
+    let c = ClaudeCompressor(Claude::with_key(&base, "sk-test", "claude-opus-5-5", "low"));
+    let prompts = vec![Prompt {
+        id: 1,
+        session_id: "s".into(),
+        prompt_number: 1,
+        text: "add search".into(),
+        created_at: 0,
+    }];
+    let r = c.observe(&prompts, &[event()], &[]).unwrap();
+    assert_eq!(r.observations[0].concepts, ["db"]);
+    assert_eq!(
+        r.items[0].details,
+        json!({ "decision": "FTS5", "reasons": "no server" })
+    );
+    assert!(r.updates.is_empty()); // not an open item
+    let (headers, body) = seen.lock().unwrap()[0].clone();
+    let h = |k: &str| {
+        headers
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(h("x-api-key"), "sk-test");
+    assert_eq!(h("anthropic-version"), "2026-10-21");
+    assert!(h("anthropic-beta").contains("server-side-fallback-2026-07-01"));
+    assert_eq!(body["model"], "claude-opus-5-5");
+    assert_eq!(body["fallbacks"], "default");
+    assert_eq!(body["output_config"]["effort"], "low");
+    assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+    assert_eq!(
+        body["output_config"]["format"]["schema"]["additionalProperties"],
+        false
+    );
+    assert!(body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("<tool_call id=\"7\" tool=\"Edit\">"));
+    assert!(body["system"]
+        .as_str()
+        .unwrap()
+        .starts_with("You keep the long-term memory of a coding assistant."));
+}
+
+#[test]
+fn refusals_retries_and_errors() {
+    let (base, _) = fake_api(vec![(
+        200,
+        json!({ "stop_reason": "refusal", "stop_details": { "category": "cyber" }, "content": [] }),
+    )]);
+    let c = ClaudeCompressor(Claude::with_key(&base, "k", "m", "low"));
+    assert!(
+        matches!(c.observe(&[], &[event()], &[]), Err(CompressError::Refused(cat)) if cat == "cyber")
+    );
+
+    let ok = json!({ "observations": [], "items": [], "updates": [] });
+    let (base, seen) = fake_api(vec![
+        (429, json!({ "error": { "message": "slow down" } })),
+        reply(ok),
+    ]);
+    let c = ClaudeCompressor(Claude::with_key(&base, "k", "m", "low"));
+    assert!(c.observe(&[], &[event()], &[]).is_ok());
+    assert_eq!(seen.lock().unwrap().len(), 2); // retried once
+
+    let (base, _) = fake_api(vec![(400, json!({ "error": { "message": "bad model" } }))]);
+    let c = ClaudeCompressor(Claude::with_key(&base, "k", "m", "low"));
+    match c.observe(&[], &[event()], &[]) {
+        Err(CompressError::Failed(m)) => assert_eq!(m, "Claude API 400: bad model"),
+        other => panic!("{other:?}"),
+    }
+    assert!(c.observe(&[], &[], &[]).unwrap().observations.is_empty()); // nothing to send, no call
+    assert!(c.summarize(&[], &[]).unwrap().is_none());
+}
+
+#[test]
+fn labeler_drops_unknown_keys_and_empty_terms() {
+    let answer = json!({
+        "features": [{ "key": "receipt", "name": "Receipts", "aliases": ["phiếu thu"], "summary": "s" }, { "key": "invented", "name": "X", "aliases": [], "summary": "" }],
+        "glossary": [{ "term": "phiếu thu", "code": ["receipt"] }, { "term": " ", "code": ["x"] }]
+    });
+    let (base, seen) = fake_api(vec![reply(answer)]);
+    let claude = Claude::with_key(&base, "k", "claude-opus-5-5", "low");
+    let sketch = Sketch {
+        key: "receipt".into(),
+        paths: vec!["src/receipts/a.ts".into()],
+        symbols: vec!["ReceiptService".into()],
+        routes: vec![],
+        events: vec![],
+    };
+    let (features, glossary) = label(&claude, "Vietnamese", &[sketch]).unwrap();
+    assert_eq!(
+        features.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        ["receipt"]
+    );
+    assert_eq!(glossary.len(), 1);
+    let body = seen.lock().unwrap()[0].1.clone();
+    assert!(body["system"]
+        .as_str()
+        .unwrap()
+        .contains("in Vietnamese and in product terms"));
+    assert!(body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("<feature key=\"receipt\">"));
+}
+
+#[test]
+fn worker_processor_stores_what_claude_answers() {
+    use agent_memory::config::Settings;
+    use agent_memory::memory::store::Store;
+    use agent_memory::worker::ingest::Ingest;
+    use agent_memory::worker::processor::{Processor, ProcessorHandle};
+    let obs = json!({ "observations": [{ "type": "bugfix", "title": "Fixed rounding", "narrative": "Rounded after tax.", "facts": ["money.ts"], "concepts": ["money"], "files": ["src/money.ts"] }], "items": [], "updates": [] });
+    let summary = json!({ "request": "fix totals", "investigated": "money", "learned": "round late", "completed": "fix", "next_steps": "" });
+    let (base, seen) = fake_api(vec![reply(obs), reply(summary)]);
+    let dir = std::env::temp_dir().join(format!("am-claude-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("m.db");
+    let ing = Ingest::new(
+        Store::open(&db).unwrap(),
+        Settings::default(),
+        None,
+        ProcessorHandle::detached(),
+    );
+    ing.prompt(&json!({ "session_id": "s", "cwd": "/tmp/shop", "prompt": "fix totals" }))
+        .ok()
+        .unwrap();
+    ing.tool(&json!({ "session_id": "s", "cwd": "/tmp/shop", "tool_name": "Edit", "tool_input": {}, "tool_response": "ok" })).ok().unwrap();
+    let p = Processor {
+        store: Store::open(&db).unwrap(),
+        compressor: Some(Arc::new(ClaudeCompressor(Claude::with_key(
+            &base,
+            "k",
+            "claude-opus-5-5",
+            "low",
+        )))),
+        batch_size: 10,
+        max_attempts: 3,
+        context: None,
+        log: Arc::new(|_| {}),
+    };
+    assert!(p.step());
+    p.summarize("s");
+    let o = p.store.observations_for_session("s");
+    assert_eq!(
+        (o[0].kind.as_str(), o[0].title.as_str()),
+        ("bugfix", "Fixed rounding")
+    );
+    assert_eq!(
+        p.store.recent_summaries(Some("shop"), 5)[0].learned,
+        "round late"
+    );
+    assert!(seen.lock().unwrap()[0].1["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("<request n=\"1\">\nfix totals\n</request>"));
+}
