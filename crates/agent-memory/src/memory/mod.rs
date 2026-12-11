@@ -4,6 +4,7 @@ pub mod context;
 pub mod git_sync;
 pub mod history;
 pub mod privacy;
+pub mod record;
 pub mod schema;
 pub mod secrets;
 pub mod store;

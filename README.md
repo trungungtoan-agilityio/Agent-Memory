@@ -52,6 +52,14 @@ Besides observations, the compressor keeps **items** for each repository (identi
 - Observations carry the **branch and commit** they were made on.
 - **Git sync** (at session start, or `agent-memory sync`): new commits of the default branch are stored; a merge or squash commit that names a branch marks that branch's features *merged* and its bugs *fixed*.
 - MCP `history` (filter by kind, status, feature, words); `find_feature` also shows the history of the features it finds.
+- **Write items by hand**, without a Claude session (a lead's ADR, a bug QA found):
+  ```sh
+  agent-memory decide "Tiền lưu bằng số nguyên" --decision "VND as integer" --reasons "no float rounding" --alternatives "decimal strings"
+  agent-memory bug "Phiếu thu in sai tổng" --symptom "total off by 1đ" --files src/receipt.ts
+  agent-memory record feature "Đăng ký học" --status in_progress --feature src/enroll
+  agent-memory update "Phiếu thu in sai tổng" --status fixed --note "round per line" --files src/total.ts
+  ```
+  An item with the same kind and title is not recorded twice (`--force` to do it anyway); text is scrubbed of secrets; with `.agentmem/` the item is shared at once. In a session, the MCP tool `record` does the same when you ask Claude to note a decision or a bug.
 - `agent-memory export [dir]` writes FEATURES.md, DECISIONS.md and BUGS.md (default `.agentmem/docs/`) to commit for the team.
 
 ## Code map (index)

@@ -6,6 +6,7 @@ use crate::hook::{spawn_worker, worker_up};
 use crate::memory::context::{build_context, project_for};
 use crate::memory::git_sync::sync_repo;
 use crate::memory::history::{export_markdown, format_items, History, ITEM_KINDS};
+use crate::memory::record;
 use crate::memory::store::{now_ms, MemoryKind, SearchOptions, Store};
 use crate::memory::team::TeamFiles;
 use std::time::Duration;
@@ -182,6 +183,73 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                 }
             }
         }
+        "record" | "decide" | "bug" | "update" => {
+            let root = git_root()?;
+            let store = open_store()?;
+            let h = History::new(&store.db);
+            let (words, flags) = parse_flags(rest)?;
+            let flag = |k: &str| flags.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            let files: Vec<String> = flag("files")
+                .map(|f| {
+                    f.split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if cmd == "update" {
+                let target = words.join(" ");
+                if target.is_empty() {
+                    return Err("usage: agent-memory update <id|uid|title> [--status s] [--note text] [--files a,b]".into());
+                }
+                let it = record::update(
+                    &h,
+                    &root,
+                    &target,
+                    flag("status").as_deref(),
+                    &flag("note").unwrap_or_default(),
+                    &files,
+                    None,
+                    now_ms(),
+                )?;
+                println!("updated:\n{}", format_items(&[it], Some(&h), true));
+                return Ok(());
+            }
+            let (kind, title) = match cmd {
+                "decide" => ("decision".to_string(), words.join(" ")),
+                "bug" => ("bug".to_string(), words.join(" ")),
+                _ => (
+                    words.first().cloned().unwrap_or_default(),
+                    words.get(1..).unwrap_or(&[]).join(" "),
+                ),
+            };
+            let mut details = serde_json::Map::new();
+            for (k, v) in &flags {
+                if !matches!(
+                    k.as_str(),
+                    "status" | "summary" | "feature" | "files" | "force" | "note"
+                ) {
+                    details.insert(k.clone(), serde_json::Value::String(v.clone()));
+                }
+            }
+            let n = record::NewItem {
+                kind,
+                title,
+                status: flag("status"),
+                summary: flag("summary").unwrap_or_default(),
+                feature: flag("feature"),
+                details,
+                files,
+            };
+            match record::create(&h, &root, &n, None, flag("force").is_some(), now_ms())? {
+                record::Recorded::Created(it) => {
+                    println!("recorded:\n{}", format_items(&[it], Some(&h), false));
+                }
+                record::Recorded::Duplicate(it) => {
+                    println!("already recorded (use: agent-memory update {} --note …, or --force for a new one):\n{}", it.id, format_items(std::slice::from_ref(&it), Some(&h), false));
+                }
+            }
+        }
         "team" => {
             let root = git_root()?;
             let team = TeamFiles::new(&root);
@@ -237,4 +305,29 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
         _ => return Err(format!("unknown command: {cmd}")),
     }
     Ok(())
+}
+
+/// Words, then `--name value` pairs (`--force` takes no value).
+type Flags = Vec<(String, String)>;
+
+fn parse_flags(rest: &[String]) -> Result<(Vec<String>, Flags), String> {
+    let mut words = Vec::new();
+    let mut flags = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        if let Some(name) = rest[i].strip_prefix("--") {
+            if name == "force" {
+                flags.push((name.to_string(), String::new()));
+                i += 1;
+                continue;
+            }
+            let v = rest.get(i + 1).ok_or(format!("--{name} needs a value"))?;
+            flags.push((name.to_string(), v.clone()));
+            i += 2;
+        } else {
+            words.push(rest[i].clone());
+            i += 1;
+        }
+    }
+    Ok((words, flags))
 }
