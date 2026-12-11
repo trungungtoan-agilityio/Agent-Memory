@@ -4,7 +4,6 @@ use agent_memory::claude::{label, Claude, ClaudeCompressor, Sketch};
 use agent_memory::memory::store::{Prompt, RawEvent};
 use agent_memory::worker::compressor::{CompressError, Compressor};
 use serde_json::{json, Value};
-use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 /// A fake API: answers each request with the next scripted (status, body); records requests.
