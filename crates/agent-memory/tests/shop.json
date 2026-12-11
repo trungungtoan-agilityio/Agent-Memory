@@ -1,0 +1,13 @@
+{
+ "tsconfig.json": "{ // comment\n \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"@/*\": [\"src/*\"] } } }",
+ "src/receipts/receipt.service.ts": "\nimport { EventBus } from \"@/shared/bus\";\nimport { formatMoney } from \"../shared/money\";\n\n/** Creates and pays receipts (phiếu thu). */\nexport class ReceiptService {\n  constructor(private bus: EventBus) {}\n  createReceipt(amount: number) {\n    const r = { id: 1, amount, label: formatMoney(amount) };\n    this.bus.emit(\"receipt.created\", r);\n    return r;\n  }\n  payReceipt(id: number) {\n    this.bus.emit(\"receipt.paid\", { id });\n  }\n}\n",
+ "src/receipts/receipt.controller.ts": "\nimport { ReceiptService } from \"./receipt.service\";\n@Controller(\"receipts\")\nexport class ReceiptController {\n  constructor(private service: ReceiptService) {}\n  @Post()\n  create(body: { amount: number }) { return this.service.createReceipt(body.amount); }\n  @Get(\":id\")\n  show(id: string) { return id; }\n}\n",
+ "src/enrollment/enrollment.ts": "\nimport { EventBus } from \"@/shared/bus\";\nexport function enrollStudent(bus: EventBus, studentId: string, courseId: string) {\n  bus.emit(\"enrollment.created\", { studentId, courseId });\n}\nexport function onReceiptPaid(bus: EventBus) {\n  bus.on(\"receipt.paid\", (e: unknown) => e);\n}\n",
+ "src/shared/money.ts": "export const formatMoney = (n: number) => n.toFixed(2);\n",
+ "src/shared/bus.ts": "export class EventBus { emit(_n: string, _p: unknown) {} on(_n: string, _f: (e: unknown) => void) {} }\n",
+ "src/ui/ReceiptForm.tsx": "\nimport { useState } from \"react\";\nimport { MoneyInput } from \"./MoneyInput\";\nexport function ReceiptForm() {\n  const [v] = useState(0);\n  return <form><MoneyInput value={v} /></form>;\n}\n",
+ "src/ui/MoneyInput.tsx": "export const MoneyInput = (p: { value: number }) => <input value={p.value} />;\n",
+ "src/server.js": "\nconst express = require(\"express\");\nconst app = express();\napp.get(\"/health\", healthHandler);\nfunction healthHandler(req, res) { res.send(\"ok\"); }\n",
+ "test/receipt.service.test.ts": "\nimport { ReceiptService } from \"../src/receipts/receipt.service\";\ndescribe(\"ReceiptService\", () => {\n  it(\"creates a receipt\", () => { new ReceiptService({} as never).createReceipt(5); });\n});\n",
+ "node_modules/lib/index.js": "export function shouldNotBeIndexed() {}"
+}

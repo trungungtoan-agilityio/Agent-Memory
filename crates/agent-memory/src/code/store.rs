@@ -1,0 +1,600 @@
+//! The code index of one working tree (SQLite): files, symbols, edges,
+//! features. A port of `src/code/store.ts`.
+
+use super::extract::Extraction;
+use super::names::{path_terms, query_words, search_terms};
+use super::schema::{migrate, CODE_MIGRATIONS};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct FileRow {
+    pub id: i64,
+    pub path: String,
+    pub hash: String,
+    pub lines: i64,
+    pub is_test: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SymbolRow {
+    pub id: i64,
+    pub file_id: i64,
+    pub parent_id: Option<i64>,
+    pub name: String,
+    pub qualname: String,
+    pub kind: String,
+    pub exported: bool,
+    pub start_line: i64,
+    pub end_line: i64,
+    pub signature: String,
+    pub doc: String,
+    pub path: String,
+    pub is_test: bool,
+    pub score: f64,
+}
+
+pub struct FileInfo<'a> {
+    pub path: &'a str,
+    pub lang: &'a str,
+    pub hash: &'a str,
+    pub size: usize,
+    pub lines: usize,
+    pub is_test: bool,
+}
+
+#[derive(Default, Clone)]
+pub struct WhereOptions {
+    pub limit: usize,
+    pub kinds: Vec<String>,
+    pub include_tests: bool,
+    /// Already translated: each term lists alternatives, each a list of words.
+    pub terms: Option<Vec<Vec<Vec<String>>>>,
+}
+
+/// Names too common to resolve across files by name alone.
+const AMBIGUOUS: &[&str] = &[
+    "get",
+    "set",
+    "map",
+    "filter",
+    "find",
+    "push",
+    "then",
+    "catch",
+    "on",
+    "emit",
+    "call",
+    "apply",
+    "bind",
+    "toString",
+    "parse",
+    "stringify",
+    "log",
+    "error",
+    "warn",
+    "info",
+    "debug",
+    "run",
+    "init",
+    "start",
+    "stop",
+    "close",
+    "open",
+    "read",
+    "write",
+    "send",
+    "update",
+    "create",
+    "delete",
+    "remove",
+    "add",
+    "has",
+    "keys",
+    "values",
+    "entries",
+    "forEach",
+    "reduce",
+    "slice",
+    "join",
+    "split",
+    "includes",
+    "resolve",
+    "reject",
+    "next",
+    "default",
+    "constructor",
+    "render",
+    "use",
+    "handle",
+    "execute",
+    "load",
+];
+const RESOLVE_EXTS: &[&str] = &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+pub const SYMBOL_COLS: &str = "s.id, s.file_id, s.parent_id, s.name, s.qualname, s.kind, s.exported, s.start_line, s.end_line, s.signature, s.doc, f.path, f.is_test";
+
+pub fn symbol_from_row(r: &Row) -> rusqlite::Result<SymbolRow> {
+    Ok(SymbolRow {
+        id: r.get(0)?,
+        file_id: r.get(1)?,
+        parent_id: r.get(2)?,
+        name: r.get(3)?,
+        qualname: r.get(4)?,
+        kind: r.get(5)?,
+        exported: r.get::<_, i64>(6)? == 1,
+        start_line: r.get(7)?,
+        end_line: r.get(8)?,
+        signature: r.get(9)?,
+        doc: r.get(10)?,
+        path: r.get(11)?,
+        is_test: r.get::<_, i64>(12)? == 1,
+        score: 0.0,
+    })
+}
+
+/// Normalize a POSIX path: resolve `.` and `..`, no leading `./`.
+pub fn normalize_posix(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+fn dirname(path: &str) -> &str {
+    path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+pub struct CodeIndex {
+    pub db: Connection,
+}
+
+impl CodeIndex {
+    pub fn open(path: &Path) -> rusqlite::Result<CodeIndex> {
+        let db = Connection::open(path)?;
+        db.execute_batch("PRAGMA busy_timeout = 60000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+        migrate(&db, CODE_MIGRATIONS)?;
+        Ok(CodeIndex { db })
+    }
+
+    pub fn get_meta(&self, key: &str) -> Option<String> {
+        self.db
+            .query_row("SELECT value FROM meta WHERE key = ?", [key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.db.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])?;
+        Ok(())
+    }
+
+    pub fn file_hashes(&self) -> rusqlite::Result<HashMap<String, String>> {
+        let mut st = self.db.prepare("SELECT path, hash FROM files")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn get_file(&self, path: &str) -> Option<FileRow> {
+        self.db
+            .query_row(
+                "SELECT id, path, hash, lines, is_test FROM files WHERE path = ?",
+                [path],
+                |r| {
+                    Ok(FileRow {
+                        id: r.get(0)?,
+                        path: r.get(1)?,
+                        hash: r.get(2)?,
+                        lines: r.get(3)?,
+                        is_test: r.get::<_, i64>(4)? == 1,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn remove_file(&self, path: &str) -> rusqlite::Result<()> {
+        let Some(file) = self.get_file(path) else {
+            return Ok(());
+        };
+        self.db.execute(
+            "DELETE FROM symbols_fts WHERE rowid IN (SELECT id FROM symbols WHERE file_id = ?)",
+            [file.id],
+        )?;
+        self.db.execute("UPDATE edges SET target_file_id = NULL, target_symbol_id = NULL WHERE target_file_id = ?", [file.id])?;
+        self.db
+            .execute("DELETE FROM files WHERE id = ?", [file.id])?;
+        Ok(())
+    }
+
+    /// Replace everything known about one file. Call inside a transaction.
+    pub fn put_file(&self, info: &FileInfo, x: &Extraction, now: i64) -> rusqlite::Result<i64> {
+        self.remove_file(info.path)?;
+        self.db.execute(
+            "INSERT INTO files (path, lang, hash, size, lines, is_test, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![info.path, info.lang, info.hash, info.size as i64, info.lines as i64, info.is_test as i64, now],
+        )?;
+        let file_id = self.db.last_insert_rowid();
+        let mut ins_sym = self.db.prepare_cached(
+            "INSERT INTO symbols (file_id, parent_id, name, qualname, kind, exported, start_line, end_line, signature, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )?;
+        let mut ins_fts = self.db.prepare_cached(
+            "INSERT INTO symbols_fts (rowid, terms, path, doc) VALUES (?, ?, ?, ?)",
+        )?;
+        let p_terms = path_terms(info.path);
+        let base = info.path.rsplit('/').next().unwrap_or(info.path);
+        let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
+        ins_sym.execute(params![
+            file_id,
+            None::<i64>,
+            base,
+            info.path,
+            "file",
+            0,
+            1,
+            info.lines.max(1) as i64,
+            info.path,
+            ""
+        ])?;
+        ins_fts.execute(params![
+            self.db.last_insert_rowid(),
+            search_terms(&[stem]),
+            p_terms,
+            ""
+        ])?;
+        let mut ids: Vec<i64> = Vec::with_capacity(x.symbols.len());
+        for s in &x.symbols {
+            let parent = s.parent.and_then(|p| ids.get(p).copied());
+            ins_sym.execute(params![
+                file_id,
+                parent,
+                s.name,
+                s.qualname,
+                s.kind,
+                s.exported as i64,
+                s.start as i64,
+                s.end as i64,
+                s.signature,
+                s.doc
+            ])?;
+            let id = self.db.last_insert_rowid();
+            ids.push(id);
+            ins_fts.execute(params![
+                id,
+                search_terms(&[&s.name, &s.qualname]),
+                p_terms,
+                s.doc
+            ])?;
+        }
+        let mut ins_edge = self.db.prepare_cached("INSERT INTO edges (file_id, from_symbol_id, kind, target, module, line) VALUES (?, ?, ?, ?, ?, ?)")?;
+        for e in &x.edges {
+            let from = e.from.and_then(|f| ids.get(f).copied());
+            ins_edge.execute(params![
+                file_id,
+                from,
+                e.kind,
+                e.target,
+                e.module,
+                e.line as i64
+            ])?;
+        }
+        Ok(file_id)
+    }
+
+    /// Link edges to the files and symbols they point at: imports by module
+    /// path, calls by name (same file, then imported files, then a unique
+    /// definition anywhere).
+    pub fn resolve(&self, aliases: &[(String, Vec<String>)]) -> rusqlite::Result<(usize, usize)> {
+        let files: Vec<(i64, String)> = {
+            let mut st = self.db.prepare("SELECT id, path FROM files")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let by_path: HashMap<&str, i64> = files.iter().map(|(id, p)| (p.as_str(), *id)).collect();
+        let path_of: HashMap<i64, &str> = files.iter().map(|(id, p)| (*id, p.as_str())).collect();
+        struct Sym {
+            id: i64,
+            file_id: i64,
+            is_test: bool,
+        }
+        let mut by_name: HashMap<String, Vec<Sym>> = HashMap::new();
+        {
+            let mut st = self.db.prepare(
+                "SELECT s.id, s.file_id, s.name, f.is_test FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.kind NOT IN ('file','test','route')",
+            )?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                by_name.entry(r.get(2)?).or_default().push(Sym {
+                    id: r.get(0)?,
+                    file_id: r.get(1)?,
+                    is_test: r.get::<_, i64>(3)? == 1,
+                });
+            }
+        }
+        let resolve_module = |from: &str, spec: &str| -> Option<i64> {
+            let mut bases: Vec<String> = Vec::new();
+            if spec.starts_with('.') {
+                bases.push(normalize_posix(&format!("{}/{}", dirname(from), spec)));
+            } else if let Some(rest) = spec.strip_prefix('/') {
+                bases.push(normalize_posix(rest));
+            } else {
+                for (prefix, targets) in aliases {
+                    let p = prefix.trim_end_matches('*');
+                    if let Some(rest) = spec.strip_prefix(p) {
+                        for t in targets {
+                            bases.push(normalize_posix(&format!(
+                                "{}{}",
+                                t.trim_end_matches('*'),
+                                rest
+                            )));
+                        }
+                    }
+                }
+            }
+            for base in bases {
+                let stripped = ["mjs", "cjs", "js"]
+                    .iter()
+                    .find_map(|e| base.strip_suffix(&format!(".{e}")))
+                    .unwrap_or(&base)
+                    .to_string();
+                if let Some(id) = by_path.get(base.as_str()) {
+                    return Some(*id);
+                }
+                for ext in RESOLVE_EXTS {
+                    if let Some(id) = by_path.get(format!("{stripped}{ext}").as_str()) {
+                        return Some(*id);
+                    }
+                }
+                for ext in RESOLVE_EXTS {
+                    if let Some(id) = by_path.get(format!("{stripped}/index{ext}").as_str()) {
+                        return Some(*id);
+                    }
+                }
+            }
+            None
+        };
+        let edges: Vec<(i64, i64, String, String, Option<String>)> = {
+            let mut st = self.db.prepare("SELECT id, file_id, kind, target, module FROM edges WHERE kind NOT IN ('emit','listen')")?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut imports_of: HashMap<i64, HashSet<i64>> = HashMap::new();
+        let mut resolved = 0;
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| -> rusqlite::Result<()> {
+            let mut update = self.db.prepare(
+                "UPDATE edges SET target_file_id = ?, target_symbol_id = ? WHERE id = ?",
+            )?;
+            for (id, file_id, kind, target, module) in &edges {
+                let (Some(module), true) = (module, kind == "import") else {
+                    continue;
+                };
+                let fid = path_of.get(file_id).and_then(|p| resolve_module(p, module));
+                let mut sid = None;
+                if let Some(fid) = fid {
+                    imports_of.entry(*file_id).or_default().insert(fid);
+                    if target != "*" && target != "default" {
+                        sid = by_name
+                            .get(target)
+                            .and_then(|v| v.iter().find(|s| s.file_id == fid))
+                            .map(|s| s.id);
+                    }
+                    resolved += 1;
+                }
+                update.execute(params![fid, sid, id])?;
+            }
+            for (id, file_id, kind, target, _) in &edges {
+                if kind == "import" {
+                    continue;
+                }
+                let name = target.rsplit('.').next().unwrap_or(target);
+                let mut hit: Option<&Sym> = None;
+                if let Some(c) = by_name.get(name) {
+                    hit = c.iter().find(|s| s.file_id == *file_id).or_else(|| {
+                        c.iter().find(|s| {
+                            imports_of
+                                .get(file_id)
+                                .is_some_and(|set| set.contains(&s.file_id))
+                        })
+                    });
+                    if hit.is_none() && !AMBIGUOUS.contains(&name) && name.chars().count() >= 3 {
+                        let non_test: Vec<&Sym> = c.iter().filter(|s| !s.is_test).collect();
+                        if non_test.len() == 1 {
+                            hit = Some(non_test[0]);
+                        }
+                    }
+                }
+                if hit.is_some() {
+                    resolved += 1;
+                }
+                update.execute(params![hit.map(|h| h.file_id), hit.map(|h| h.id), id])?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.db.execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
+        Ok((resolved, edges.len()))
+    }
+
+    /// Find where something lives; see `store.ts` `whereIs` for the scoring.
+    pub fn where_is(&self, query: &str, opts: &WhereOptions) -> rusqlite::Result<Vec<SymbolRow>> {
+        let limit = if opts.limit == 0 { 20 } else { opts.limit };
+        let terms: Vec<Vec<Vec<String>>> = opts
+            .terms
+            .clone()
+            .unwrap_or_else(|| {
+                query_words(query)
+                    .into_iter()
+                    .map(|w| vec![vec![w]])
+                    .collect()
+            })
+            .into_iter()
+            .filter(|t| t.iter().any(|a| !a.is_empty()))
+            .collect();
+        let mut all: Vec<String> = Vec::new();
+        for w in terms.iter().flatten().flatten() {
+            if (w.chars().count() > 1 || w.chars().any(|c| c.is_ascii_digit())) && !all.contains(w)
+            {
+                all.push(w.clone());
+            }
+        }
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fts = all
+            .iter()
+            .map(|w| format!("\"{}\"*", w.replace('"', "")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let kind_filter = if opts.kinds.is_empty() {
+            String::new()
+        } else {
+            format!("AND s.kind IN ({})", vec!["?"; opts.kinds.len()].join(","))
+        };
+        let test_filter = if opts.include_tests {
+            ""
+        } else {
+            "AND f.is_test = 0"
+        };
+        let sql = format!(
+            "SELECT {SYMBOL_COLS}, bm25(symbols_fts, 8.0, 2.0, 1.0) AS rank, symbols_fts.terms, symbols_fts.path
+             FROM symbols_fts JOIN symbols s ON s.id = symbols_fts.rowid JOIN files f ON f.id = s.file_id
+             WHERE symbols_fts MATCH ? {kind_filter} {test_filter} ORDER BY rank LIMIT ?"
+        );
+        let mut args: Vec<rusqlite::types::Value> = vec![fts.into()];
+        args.extend(
+            opts.kinds
+                .iter()
+                .map(|k| rusqlite::types::Value::from(k.clone())),
+        );
+        args.push(((limit * 10) as i64).into());
+        let mut st = self.db.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), |r| {
+            Ok((
+                symbol_from_row(r)?,
+                r.get::<_, f64>(13)?,
+                r.get::<_, String>(14)?,
+                r.get::<_, String>(15)?,
+            ))
+        })?;
+        let has = |hay: &[&str], w: &str| hay.iter().any(|t| t.starts_with(w));
+        let term_score = |hay: &[&str], term: &Vec<Vec<String>>| {
+            term.iter()
+                .map(|alt| {
+                    if alt.is_empty() {
+                        0.0
+                    } else {
+                        alt.iter().filter(|w| has(hay, w)).count() as f64 / alt.len() as f64
+                    }
+                })
+                .fold(0.0, f64::max)
+        };
+        let avg = |hay: &[&str]| {
+            terms.iter().map(|t| term_score(hay, t)).sum::<f64>() / terms.len() as f64
+        };
+        let mut out: Vec<SymbolRow> = Vec::new();
+        for row in rows {
+            let (mut s, rank, names, path) = row?;
+            let name_words: Vec<&str> = names.split(' ').collect();
+            let mut both = name_words.clone();
+            both.extend(path.split(' '));
+            let coverage = avg(&both);
+            let name_cov = avg(&name_words);
+            let name_hit = if name_cov >= 0.999 {
+                1.0
+            } else {
+                0.6 * name_cov
+            };
+            let kind_boost = match s.kind.as_str() {
+                "file" => 0.1,
+                "class" | "component" | "route" => 0.4,
+                _ => 0.2,
+            };
+            s.score =
+                coverage * 3.0 + name_hit * 2.0 + if s.exported { 0.5 } else { 0.0 } + kind_boost
+                    - rank * 0.05;
+            out.push(s);
+        }
+        out.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    pub fn symbol(&self, id: i64) -> Option<SymbolRow> {
+        self.db
+            .query_row(&format!("SELECT {SYMBOL_COLS} FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?"), [id], symbol_from_row)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Symbols with this exact name or qualified name.
+    pub fn symbols_named(&self, name: &str) -> rusqlite::Result<Vec<SymbolRow>> {
+        let mut st = self.db.prepare(&format!(
+            "SELECT {SYMBOL_COLS} FROM symbols s JOIN files f ON f.id = s.file_id WHERE (s.name = ?1 OR s.qualname = ?1) AND s.kind != 'file' ORDER BY f.is_test, s.exported DESC"
+        ))?;
+        let rows = st.query_map([name], symbol_from_row)?;
+        rows.collect()
+    }
+
+    pub fn stats(&self) -> rusqlite::Result<Vec<(&'static str, i64)>> {
+        let q = |sql: &str| self.db.query_row(sql, [], |r| r.get::<_, i64>(0));
+        Ok(vec![
+            ("files", q("SELECT COUNT(*) FROM files")?),
+            (
+                "symbols",
+                q("SELECT COUNT(*) FROM symbols WHERE kind != 'file'")?,
+            ),
+            ("edges", q("SELECT COUNT(*) FROM edges")?),
+            (
+                "resolvedEdges",
+                q("SELECT COUNT(*) FROM edges WHERE target_file_id IS NOT NULL")?,
+            ),
+            (
+                "routes",
+                q("SELECT COUNT(*) FROM symbols WHERE kind = 'route'")?,
+            ),
+            (
+                "tests",
+                q("SELECT COUNT(*) FROM symbols WHERE kind = 'test'")?,
+            ),
+            (
+                "events",
+                q("SELECT COUNT(DISTINCT target) FROM edges WHERE kind IN ('emit','listen')")?,
+            ),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_paths() {
+        assert_eq!(normalize_posix("src/a/../b/./c.ts"), "src/b/c.ts");
+        assert_eq!(normalize_posix("./x"), "x");
+    }
+}
