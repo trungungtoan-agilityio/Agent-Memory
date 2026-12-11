@@ -155,6 +155,7 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
   "skipTools": ["TodoWrite", "ListMcpResourcesTool", "mcp__agent-memory__*"],
   "context": { "summaries": 5, "observations": 30, "tokenBudget": 4000 },
   "maxAttempts": 3,
+  "neverSend": ["config/prod.*"],
   "guard": { "mode": "block-once", "impactFiles": 3 },
   "codeMap": { "aliasLanguage": "Vietnamese", "contextTokens": 1200 }
 }
@@ -168,6 +169,8 @@ Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGEN
 ## Privacy
 
 - Anything between `<private>` and `</private>` is removed before storage; a prompt that is entirely private is not stored.
+- **Secrets are redacted before anything is stored** (so they never reach the Claude API either): provider tokens (Anthropic, OpenAI, AWS, GitHub, GitLab, Stripe, Slack, Google, npm, SendGrid), JWTs, PEM private keys, passwords in connection strings and `Authorization` headers, and `NAME=value` pairs whose name says secret when the value looks like one (`process.env.X`, `${{ secrets.X }}` and code are left alone).
+- **Secret files are never read into memory**: a tool call on `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `secrets/`, `credentials*.json`, `terraform.tfstate`, … (also when named in a shell command) is recorded as `[content of <path> withheld: secret file]`. `*.example` files are fine. Add globs with `neverSend` in settings.
 - Tool inputs and outputs are cut to `maxToolChars`.
 - The worker listens on `127.0.0.1` only. Data stays in `~/.agent-memory/agent-memory.db`, except what is sent to the Claude API for compression.
 

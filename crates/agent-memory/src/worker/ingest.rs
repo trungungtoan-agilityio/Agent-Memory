@@ -7,7 +7,8 @@ use crate::code::guard::{check_edit, relative_in_root, EditInput};
 use crate::config::{is_skipped_tool, Settings};
 use crate::memory::context::{build_context, project_for};
 use crate::memory::history::History;
-use crate::memory::privacy::{clean_value, is_fully_private, strip_private};
+use crate::memory::privacy::{clean_value, is_fully_private, scrub};
+use crate::memory::secrets::never_send;
 use crate::memory::store::{now_ms, Store};
 use crate::memory::transcript::read_assistant_text;
 use serde_json::{json, Value};
@@ -182,7 +183,7 @@ impl Ingest {
         if is_fully_private(prompt) {
             return Ok(json!({ "stored": false }));
         }
-        let _ = store.add_prompt(&b.session_id, &strip_private(prompt), now_ms());
+        let _ = store.add_prompt(&b.session_id, &scrub(prompt), now_ms());
         Ok(json!({ "stored": true }))
     }
 
@@ -222,17 +223,41 @@ impl Ingest {
         }
         self.session(&store, &b);
         let max = self.settings.max_tool_chars;
-        let _ = store.add_raw_event(
-            &b.session_id,
-            tool,
-            &clean_value(&input, max),
-            &clean_value(body.get("tool_response").unwrap_or(&Value::Null), max),
-            now_ms(),
-        );
+        if let Some(path) = self.secret_file(&input) {
+            // a secret file: record that it was touched, never what it holds
+            let note = format!("[content of {path} withheld: secret file]");
+            let _ = store.add_raw_event(&b.session_id, tool, &note, &note, now_ms());
+        } else {
+            let _ = store.add_raw_event(
+                &b.session_id,
+                tool,
+                &clean_value(&input, max),
+                &clean_value(body.get("tool_response").unwrap_or(&Value::Null), max),
+                now_ms(),
+            );
+        }
         if store.count_pending(Some(&b.session_id)) >= self.settings.batch_size as i64 {
             self.processor.kick();
         }
         Ok(json!({ "queued": true }))
+    }
+
+    /// The secret file a tool call reads or writes, if any (file_path, or a word of a shell command).
+    fn secret_file(&self, input: &Value) -> Option<String> {
+        let extra = &self.settings.never_send;
+        for k in ["file_path", "notebook_path", "path"] {
+            if let Some(p) = input.get(k).and_then(|v| v.as_str()) {
+                if never_send(p, extra) {
+                    return Some(p.to_string());
+                }
+            }
+        }
+        let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        cmd.split(|c: char| {
+            c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '|' | '&' | '<' | '>')
+        })
+        .find(|w| !w.is_empty() && never_send(w, extra))
+        .map(String::from)
     }
 
     pub fn pre_tool(&self, body: &Value) -> Result<Value, BadPayload> {

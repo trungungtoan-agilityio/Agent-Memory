@@ -45,6 +45,11 @@
 - [x] Plugin chạy hoàn toàn bằng binary, tự tải từ GitHub Releases, bỏ TypeScript (#15)
 - [ ] Đọc profile `ant auth login` (hiện chỉ `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`)
 
+## Vận hành cho team (kế hoạch v4)
+
+- [x] P0.1 Test Windows qua CI (claude_pid trên Windows); log CI lỗi được giữ ở nhánh `ci-logs/<os>`
+- [x] P0.2 Quét secret trước khi lưu/gửi; không bao giờ đọc nội dung file bí mật (`neverSend`)
+
 ## Cho team
 
 - [x] Chia sẻ cho team trong `.agentmem/`: glossary, tên feature, lịch sử (mỗi item/bước một file, bản mới hơn thắng, không ghi đè bản mới hơn)

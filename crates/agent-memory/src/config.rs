@@ -15,6 +15,8 @@ pub struct Settings {
     pub skip_tools: Vec<String>,
     pub context: ContextSettings,
     pub max_attempts: u32,
+    /// Extra globs whose content is never stored or sent (added to the built-in list).
+    pub never_send: Vec<String>,
     pub guard: GuardSettings,
     pub code_map: CodeMapSettings,
 }
@@ -59,6 +61,7 @@ impl Default for Settings {
             ],
             context: ContextSettings::default(),
             max_attempts: 3,
+            never_send: Vec::new(),
             guard: GuardSettings::default(),
             code_map: CodeMapSettings::default(),
         }

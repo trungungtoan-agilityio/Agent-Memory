@@ -15,6 +15,11 @@ fn patterns() -> &'static (Regex, Regex) {
     })
 }
 
+/// What is stored: `<private>` parts removed, secrets redacted.
+pub fn scrub(text: &str) -> String {
+    super::secrets::redact(&strip_private(text))
+}
+
 pub fn strip_private(text: &str) -> String {
     let (block, unclosed) = patterns();
     let a = block.replace_all(text, REDACTED);
@@ -47,7 +52,7 @@ pub fn clean_value(v: &serde_json::Value, max: usize) -> String {
         serde_json::Value::Null => String::new(),
         other => other.to_string(),
     };
-    truncate(&strip_private(&text), max)
+    truncate(&scrub(&text), max)
 }
 
 pub fn is_fully_private(text: &str) -> bool {
