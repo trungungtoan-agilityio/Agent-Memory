@@ -1,0 +1,161 @@
+[1m[92m   Compiling[0m zeroize v1.9.2
+[1m[92m   Compiling[0m log v0.4.35
+[1m[92m   Compiling[0m memchr v2.8.4
+[1m[92m   Compiling[0m windows-link v0.2.1
+[1m[92m   Compiling[0m foldhash v0.2.0
+[1m[92m   Compiling[0m hashbrown v0.17.2
+[1m[92m   Compiling[0m rustls-pki-types v1.16.0
+[1m[92m   Compiling[0m windows-sys v0.61.2
+[1m[92m   Compiling[0m aws-lc-sys v0.47.0
+[1m[92m   Compiling[0m crossbeam-utils v0.8.23
+[1m[92m   Compiling[0m itoa v1.0.19
+[1m[92m   Compiling[0m aho-corasick v1.1.5
+[1m[92m   Compiling[0m crossbeam-epoch v0.9.21
+[1m[92m   Compiling[0m aws-lc-rs v1.19.0
+[1m[92m   Compiling[0m serde_core v1.0.230
+[1m[92m   Compiling[0m winapi-util v0.1.11
+[1m[92m   Compiling[0m tree-sitter-language v0.1.9
+[1m[92m   Compiling[0m adler2 v2.0.1
+[1m[92m   Compiling[0m regex-syntax v0.8.12
+[1m[92m   Compiling[0m simd-adler32 v0.3.10
+[1m[92m   Compiling[0m bitflags v2.13.2
+[1m[92m   Compiling[0m bytes v1.12.2
+[1m[92m   Compiling[0m untrusted v0.9.0
+[1m[92m   Compiling[0m cfg-if v1.0.5
+[1m[92m   Compiling[0m crc32fast v1.5.6
+[1m[92m   Compiling[0m rustls-webpki v0.103.17
+[1m[92m   Compiling[0m http v1.6.0
+[1m[92m   Compiling[0m regex-automata v0.4.19
+[1m[92m   Compiling[0m miniz_oxide v0.9.1
+[1m[92m   Compiling[0m same-file v1.0.6
+[1m[92m   Compiling[0m crossbeam-deque v0.8.8
+[1m[92m   Compiling[0m httparse v1.10.1
+[1m[92m   Compiling[0m once_cell v1.21.4
+[1m[92m   Compiling[0m equivalent v1.0.3
+[1m[92m   Compiling[0m subtle v2.6.1
+[1m[92m   Compiling[0m base64 v0.23.1
+[1m[92m   Compiling[0m rustls v0.23.48
+[1m[92m   Compiling[0m indexmap v2.14.2
+[1m[92m   Compiling[0m ureq-proto v0.7.2
+[1m[92m   Compiling[0m regex v1.13.2
+[1m[92m   Compiling[0m rayon-core v1.13.0
+[1m[92m   Compiling[0m walkdir v2.5.1
+[1m[92m   Compiling[0m flate2 v1.1.11
+[1m[92m   Compiling[0m notify-types v2.3.1
+[1m[92m   Compiling[0m hashlink v0.12.3
+[1m[92m   Compiling[0m webpki-roots v1.0.12
+[1m[92m   Compiling[0m zmij v1.0.23
+[1m[92m   Compiling[0m libsqlite3-sys v0.41.0
+[1m[92m   Compiling[0m libc v0.2.191
+[1m[92m   Compiling[0m httpdate v1.0.3
+[1m[92m   Compiling[0m fallible-streaming-iterator v0.1.9
+[1m[92m   Compiling[0m ascii v1.1.0
+[1m[92m   Compiling[0m smallvec v1.16.6
+[1m[92m   Compiling[0m tinyvec v1.13.3
+[1m[92m   Compiling[0m utf8-zero v0.8.1
+[1m[92m   Compiling[0m chunked_transfer v1.5.0
+[1m[92m   Compiling[0m either v1.19.0
+[1m[92m   Compiling[0m percent-encoding v2.3.2
+[1m[92m   Compiling[0m fallible-iterator v0.3.0
+[1m[92m   Compiling[0m xxhash-rust v0.8.21
+[1m[92m   Compiling[0m streaming-iterator v0.1.9
+[1m[92m   Compiling[0m notify v9.0.0
+[1m[92m   Compiling[0m tree-sitter v0.27.2
+[1m[92m   Compiling[0m rusqlite v0.44.0
+[1m[92m   Compiling[0m ureq v3.6.0
+[1m[92m   Compiling[0m rayon v1.12.0
+[1m[92m   Compiling[0m unicode-normalization v0.1.26
+[1m[92m   Compiling[0m tiny_http v0.12.0
+[1m[92m   Compiling[0m serde_json v1.0.157
+[1m[92m   Compiling[0m serde v1.0.230
+[1m[92m   Compiling[0m tree-sitter-javascript v0.25.0
+[1m[92m   Compiling[0m tree-sitter-typescript v0.23.2
+[1m[92m   Compiling[0m sha1_smol v1.0.1
+[1m[92m   Compiling[0m agent-memory v0.2.0 (D:\a\Agent-Memory\Agent-Memory\crates\agent-memory)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 2m 34s
+[1m[92m     Running[0m unittests src\lib.rs (target\release\build\agent-memory/f6d96b816b9148a6\out\agent_memory-f6d96b816b9148a6.exe)
+
+running 26 tests
+test code::extract::tests::test_paths ... ok
+test code::features::tests::layer_organised_files_join_their_domain ... ok
+test code::features::tests::same_keys_as_typescript ... ok
+test code::extract::tests::classes_methods_events_and_nest_routes ... ok
+test code::extract::tests::components_tests_express_routes_and_object_members ... ok
+test code::indexer::tests::strips_comments_and_trailing_commas ... ok
+test code::languages::tests::picks_by_extension ... ok
+test code::names::tests::folds_vietnamese ... ok
+test code::names::tests::splits_like_the_typescript_version ... ok
+test code::names::tests::terms ... ok
+test code::store::tests::normalizes_paths ... ok
+test config::tests::defaults_match_the_typescript_version ... ok
+test config::tests::partial_settings_keep_other_defaults ... ok
+test config::tests::skip_patterns ... ok
+test hook::tests::adds_the_pid_to_objects_only ... ok
+test hook::tests::knows_every_event ... ok
+test hook::tests::prints_what_claude_code_expects ... ok
+test http::tests::broken_responses_are_errors ... ok
+test http::tests::chunked_body ... ok
+test http::tests::plain_body ... ok
+test memory::context::tests::labels ... ok
+test memory::git_sync::tests::reads_merge_subjects ... ok
+test memory::time::tests::like_javascript ... ok
+test memory::privacy::tests::like_the_typescript_version ... ok
+test code::guard::tests::finds_defined_names ... ok
+test code::glossary::tests::reads_merges_matches_saves ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+[1m[92m     Running[0m unittests src\main.rs (target\release\build\agent-memory/209f432b55dabef3\out\agent_memory-209f432b55dabef3.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests\claude.rs (target\release\build\agent-memory/05163495e2bb0efd\out\claude-05163495e2bb0efd.exe)
+
+running 4 tests
+test compressor_sends_a_structured_request_and_cleans_the_answer ... ok
+test labeler_drops_unknown_keys_and_empty_terms ... ok
+test refusals_retries_and_errors ... ok
+test worker_processor_stores_what_claude_answers ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+[1m[92m     Running[0m tests\code.rs (target\release\build\agent-memory/89b58c7f697f861b\out\code-89b58c7f697f861b.exe)
+
+running 9 tests
+test extracts_and_resolves_the_shop ... ok
+test features_glossary_and_vietnamese ... ok
+test impact_follows_callers_events_ui_and_tests ... ok
+test guard_warns_blocks_once_and_finds_duplicates ... ok
+test lists_files_and_reads_aliases ... ok
+test object_member_functions_are_methods ... ok
+test searches_like_the_typescript_version ... ok
+test team_feature_names_win ... ok
+test reindexes_only_changes_and_uses_the_cache ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.58s
+
+[1m[92m     Running[0m tests\hook.rs (target\release\build\agent-memory/3d19fca79a4faabd\out\hook-3d19fca79a4faabd.exe)
+
+running 4 tests
+test plugin_files_run_the_binary_for_known_events ... ok
+test session_start_prints_the_context ... FAILED
+test pre_tool_prints_the_decision_and_tool_prints_nothing ... ok
+test no_worker_means_a_message_and_exit_0 ... ok
+
+failures:
+
+---- session_start_prints_the_context stdout ----
+
+thread 'session_start_prints_the_context' (5620) panicked at crates\agent-memory\tests\hook.rs:97:5:
+assertion failed: sent["_claude_pid"].as_u64().unwrap() > 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    session_start_prints_the_context
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.56s
+
+[1m[91merror[0m: test failed, to rerun pass `--test hook`
