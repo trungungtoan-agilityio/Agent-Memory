@@ -37,7 +37,7 @@ Usage:
   agent-memory impact <name|path>     what a change to this can break, and tests to run
   agent-memory history [feature|decision|bug] [words…]   features, decisions and bugs of this repository
   agent-memory sync                   read new commits of the default branch (merged features, fixed bugs)
-  agent-memory export [dir]           write FEATURES.md, DECISIONS.md, BUGS.md (default: <repo>/.agentmem/history)
+  agent-memory export [dir]           write FEATURES.md, DECISIONS.md, BUGS.md (default: <repo>/.agentmem/docs)
   agent-memory team init|sync        share glossary, feature names and history in <repo>/.agentmem (commit it)
   agent-memory map [--label] [--all]  list features; --label names them with Claude (+ glossary)
   agent-memory feature <words…>       the feature these words are about (Vietnamese works)
@@ -294,7 +294,7 @@ async function main(argv: string[]): Promise<void> {
         const r = syncRepo(history, root);
         console.log(`${r.added} new commits, ${r.merged} items marked merged/fixed`);
       } else if (cmd === "export") {
-        const dir = rest[0] ?? join(root, ".agentmem", "history");
+        const dir = rest[0] ?? join(root, ".agentmem", "docs");
         const { mkdirSync } = await import("node:fs");
         mkdirSync(dir, { recursive: true });
         for (const [name, body] of Object.entries(exportMarkdown(history, id))) writeFileSync(join(dir, name), body);
