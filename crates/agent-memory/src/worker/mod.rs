@@ -93,6 +93,7 @@ pub fn run(compressor: Option<Arc<dyn Compressor>>) -> Result<(), String> {
         Some(registry.clone()),
         handle.clone(),
     );
+    ingest.personal = crate::config::personal_config()?;
 
     // at session start: read teammates' .agentmem, then new commits (at most every 5 min per tree)
     let last_sync: Arc<Mutex<HashMap<PathBuf, i64>>> = Arc::new(Mutex::new(HashMap::new()));

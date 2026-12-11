@@ -4,7 +4,7 @@ use super::processor::ProcessorHandle;
 use super::registry::{Registry, Tree};
 use crate::code::git::{current_branch, repo_id};
 use crate::code::guard::{check_edit, relative_in_root, EditInput};
-use crate::config::{is_skipped_tool, Settings};
+use crate::config::{is_skipped_tool, team_config, tree_root, with_team, Settings};
 use crate::memory::context::{build_context, project_for};
 use crate::memory::history::History;
 use crate::memory::privacy::{clean_value, is_fully_private, scrub};
@@ -49,6 +49,10 @@ pub type SessionStartHook = Box<dyn Fn(&Path) + Send + Sync>;
 pub struct Ingest {
     pub store: Mutex<Store>,
     pub settings: Settings,
+    /// The person's settings as written, laid over a team's config.
+    pub personal: Value,
+    /// Settings per working tree: (mtime of its `.agentmem/config.json`, settings).
+    team: Mutex<HashMap<PathBuf, (Option<std::time::SystemTime>, Settings)>>,
     pub registry: Option<Arc<Registry>>,
     pub processor: ProcessorHandle,
     /// Called at session start with the working tree (git sync, team import).
@@ -69,12 +73,40 @@ impl Ingest {
         Ingest {
             store: Mutex::new(store),
             settings,
+            personal: json!({}),
+            team: Mutex::new(HashMap::new()),
             registry,
             processor,
             on_session_start: None,
             warned: Mutex::new(HashMap::new()),
             placed: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The settings for work in `cwd`: the worker's, with the working tree's
+    /// `.agentmem/config.json` laid over them (re-read when the file changes).
+    pub fn settings_at(&self, cwd: &Path) -> Settings {
+        let Some(root) = tree_root(cwd) else {
+            return self.settings.clone();
+        };
+        let file = root.join(".agentmem").join("config.json");
+        let mtime = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let mut cache = self.team.lock().unwrap();
+        if let Some((m, s)) = cache.get(&root) {
+            if *m == mtime {
+                return s.clone();
+            }
+        }
+        let s = match team_config(&root) {
+            Ok(Some(team)) => with_team(&self.settings, &team, &self.personal),
+            Ok(None) => self.settings.clone(),
+            Err(e) => {
+                eprintln!("{e}");
+                self.settings.clone()
+            }
+        };
+        cache.insert(root, (mtime, s.clone()));
+        s
     }
 
     fn tree(&self, cwd: &Path) -> Option<Arc<Tree>> {
@@ -142,12 +174,9 @@ impl Ingest {
         if let Some(f) = &self.on_session_start {
             f(&b.cwd);
         }
-        let memory = build_context(
-            &self.store.lock().unwrap(),
-            &project,
-            &self.settings.context,
-        );
-        let map = self.code_map_context(&b.cwd);
+        let settings = self.settings_at(&b.cwd);
+        let memory = build_context(&self.store.lock().unwrap(), &project, &settings.context);
+        let map = self.code_map_context(&b.cwd, settings.code_map.context_tokens);
         let context = [memory, map]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -157,8 +186,8 @@ impl Ingest {
     }
 
     /// The feature map of the working tree, once it has been indexed.
-    fn code_map_context(&self, cwd: &Path) -> String {
-        if self.settings.code_map.context_tokens == 0 {
+    fn code_map_context(&self, cwd: &Path, tokens: usize) -> String {
+        if tokens == 0 {
             return String::new();
         }
         let Some(tree) = self.tree(cwd) else {
@@ -168,7 +197,7 @@ impl Ingest {
         if !code.is_indexed() {
             return String::new();
         }
-        let map = code.feature_map(self.settings.code_map.context_tokens);
+        let map = code.feature_map(tokens);
         if map.is_empty() {
             return String::new();
         }
@@ -191,6 +220,7 @@ impl Ingest {
         let b = base(body)?;
         let tool = str_field(body, "tool_name")?;
         let input = body.get("tool_input").cloned().unwrap_or(Value::Null);
+        let settings = self.settings_at(&b.cwd);
         // Lock order everywhere: a code map is never locked while the store is held.
         let touched = if EDITS.contains(&tool) {
             self.tree(&b.cwd).and_then(|tree| {
@@ -218,12 +248,12 @@ impl Ingest {
                 let _ = store.touch(&b.session_id, repo, rel, "edit", None, now_ms());
             }
         }
-        if is_skipped_tool(tool, &self.settings.skip_tools) {
+        if is_skipped_tool(tool, &settings.skip_tools) {
             return Ok(json!({ "queued": false }));
         }
         self.session(&store, &b);
-        let max = self.settings.max_tool_chars;
-        if let Some(path) = self.secret_file(&input) {
+        let max = settings.max_tool_chars;
+        if let Some(path) = secret_file(&input, &settings.never_send) {
             // a secret file: record that it was touched, never what it holds
             let note = format!("[content of {path} withheld: secret file]");
             let _ = store.add_raw_event(&b.session_id, tool, &note, &note, now_ms());
@@ -236,28 +266,10 @@ impl Ingest {
                 now_ms(),
             );
         }
-        if store.count_pending(Some(&b.session_id)) >= self.settings.batch_size as i64 {
+        if store.count_pending(Some(&b.session_id)) >= settings.batch_size as i64 {
             self.processor.kick();
         }
         Ok(json!({ "queued": true }))
-    }
-
-    /// The secret file a tool call reads or writes, if any (file_path, or a word of a shell command).
-    fn secret_file(&self, input: &Value) -> Option<String> {
-        let extra = &self.settings.never_send;
-        for k in ["file_path", "notebook_path", "path"] {
-            if let Some(p) = input.get(k).and_then(|v| v.as_str()) {
-                if never_send(p, extra) {
-                    return Some(p.to_string());
-                }
-            }
-        }
-        let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
-        cmd.split(|c: char| {
-            c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '|' | '&' | '<' | '>')
-        })
-        .find(|w| !w.is_empty() && never_send(w, extra))
-        .map(String::from)
     }
 
     pub fn pre_tool(&self, body: &Value) -> Result<Value, BadPayload> {
@@ -267,6 +279,7 @@ impl Ingest {
             return Ok(json!({ "output": null }));
         }
         let input_v = body.get("tool_input").cloned().unwrap_or(json!({}));
+        let settings = self.settings_at(&b.cwd);
         let tree = self.tree(&b.cwd);
         let repo = tree
             .as_ref()
@@ -321,8 +334,8 @@ impl Ingest {
             tool,
             &input,
             &b.cwd,
-            &self.settings.guard.mode,
-            self.settings.guard.impact_files,
+            &settings.guard.mode,
+            settings.guard.impact_files,
             set,
             notes,
             keys,
@@ -393,4 +406,19 @@ impl Ingest {
             .collect::<Vec<_>>()
             .join("\n\n")
     }
+}
+
+/// The secret file a tool call reads or writes, if any (file_path, or a word of a shell command).
+fn secret_file(input: &Value, extra: &[String]) -> Option<String> {
+    for k in ["file_path", "notebook_path", "path"] {
+        if let Some(p) = input.get(k).and_then(|v| v.as_str()) {
+            if never_send(p, extra) {
+                return Some(p.to_string());
+            }
+        }
+    }
+    let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+    cmd.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '|' | '&' | '<' | '>'))
+        .find(|w| !w.is_empty() && never_send(w, extra))
+        .map(String::from)
 }

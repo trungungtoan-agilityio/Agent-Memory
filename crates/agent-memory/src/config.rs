@@ -1,10 +1,10 @@
 //! Settings and folders, the same as the TypeScript version reads them:
 //! `<home>/settings.json` where home is `AGENT_MEMORY_HOME` or `~/.agent-memory`.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub port: u16,
@@ -21,7 +21,7 @@ pub struct Settings {
     pub code_map: CodeMapSettings,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ContextSettings {
     pub summaries: usize,
@@ -29,7 +29,7 @@ pub struct ContextSettings {
     pub token_budget: usize,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GuardSettings {
     /// off | warn | block-once
@@ -37,7 +37,7 @@ pub struct GuardSettings {
     pub impact_files: usize,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CodeMapSettings {
     pub alias_language: String,
@@ -132,6 +132,95 @@ pub fn load_settings() -> Result<Settings, String> {
     Ok(settings)
 }
 
+/// Deep-merge `over` into `base`: objects key by key; the lists `neverSend` and
+/// `skipTools` add up (a person cannot drop the team's rules); other values replace.
+pub fn merge_json(base: &mut serde_json::Value, over: &serde_json::Value) {
+    use serde_json::Value;
+    match (base, over) {
+        (Value::Object(b), Value::Object(o)) => {
+            for (k, v) in o {
+                match b.get_mut(k) {
+                    Some(Value::Array(existing))
+                        if (k == "neverSend" || k == "skipTools") && v.is_array() =>
+                    {
+                        for item in v.as_array().into_iter().flatten() {
+                            if !existing.contains(item) {
+                                existing.push(item.clone());
+                            }
+                        }
+                    }
+                    Some(slot) if slot.is_object() && v.is_object() => merge_json(slot, v),
+                    _ => {
+                        b.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (b, o) => *b = o.clone(),
+    }
+}
+
+/// The team's settings of a repository: `<root>/.agentmem/config.json`.
+pub fn team_config(root: &std::path::Path) -> Result<Option<serde_json::Value>, String> {
+    let file = root.join(".agentmem").join("config.json");
+    match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| format!("{} is not valid: {e}", file.display())),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The person's own settings as written (`<home>/settings.json`), or `{}`.
+pub fn personal_config() -> Result<serde_json::Value, String> {
+    let file = home_dir().join("settings.json");
+    match std::fs::read_to_string(&file) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|e| format!("{} is not valid: {e}", file.display()))
+        }
+        Err(_) => Ok(serde_json::json!({})),
+    }
+}
+
+/// The root of the working tree holding `cwd` (the nearest folder with a
+/// `.git` entry), found without running git.
+pub fn tree_root(cwd: &std::path::Path) -> Option<PathBuf> {
+    let abs = std::fs::canonicalize(cwd).ok()?;
+    abs.ancestors()
+        .find(|d| d.join(".git").exists())
+        .map(|d| d.to_path_buf())
+}
+
+/// `base` with the team's settings laid over it, then the person's own
+/// settings again (the person wins; `neverSend` and `skipTools` add up).
+/// A team cannot set the port.
+pub fn with_team(
+    base: &Settings,
+    team: &serde_json::Value,
+    personal: &serde_json::Value,
+) -> Settings {
+    let mut team = team.clone();
+    if let Some(o) = team.as_object_mut() {
+        o.remove("port");
+    }
+    let Ok(mut v) = serde_json::to_value(base) else {
+        return base.clone();
+    };
+    merge_json(&mut v, &team);
+    merge_json(&mut v, personal);
+    serde_json::from_value(v).unwrap_or_else(|_| base.clone())
+}
+
+/// Settings for work in a repository: defaults, the team's
+/// `.agentmem/config.json`, then the person's settings.
+pub fn settings_for(root: Option<&std::path::Path>) -> Result<Settings, String> {
+    let base = load_settings()?;
+    match root.map(team_config).transpose()?.flatten() {
+        Some(team) => Ok(with_team(&base, &team, &personal_config()?)),
+        None => Ok(base),
+    }
+}
+
 /// True when `tool` matches a skip pattern (exact, or a prefix with a trailing `*`).
 pub fn is_skipped_tool(tool: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|p| match p.strip_suffix('*') {
@@ -172,5 +261,31 @@ mod tests {
         assert!(is_skipped_tool("TodoWrite", &p));
         assert!(is_skipped_tool("mcp__agent-memory__where_is", &p));
         assert!(!is_skipped_tool("Edit", &p));
+    }
+}
+
+#[cfg(test)]
+mod team_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn merge_adds_safety_lists_and_replaces_the_rest() {
+        let mut base = json!({ "neverSend": ["a"], "guard": { "mode": "block-once", "impactFiles": 3 }, "model": "x" });
+        merge_json(
+            &mut base,
+            &json!({ "neverSend": ["b", "a"], "guard": { "mode": "warn" }, "model": "y" }),
+        );
+        assert_eq!(
+            base,
+            json!({ "neverSend": ["a", "b"], "guard": { "mode": "warn", "impactFiles": 3 }, "model": "y" })
+        );
+    }
+
+    #[test]
+    fn a_broken_team_value_keeps_the_base() {
+        let base = Settings::default();
+        let s = with_team(&base, &json!({ "batchSize": "many" }), &json!({}));
+        assert_eq!(s, base);
     }
 }

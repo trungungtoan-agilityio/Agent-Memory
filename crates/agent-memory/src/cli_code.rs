@@ -5,11 +5,11 @@ use crate::code::glossary::Entry;
 use crate::code::impact::{format_impact, impact_of, resolve_targets};
 use crate::code::indexer::cache_path;
 use crate::code::service::{format_features, format_hits, format_info, CodeService};
-use crate::config::{ensure_home, load_settings};
+use crate::config::{ensure_home, settings_for, tree_root};
 
 fn open_fresh(cwd: &std::path::Path, quiet: bool) -> Result<CodeService, String> {
     let home = ensure_home().map_err(|e| e.to_string())?;
-    let settings = load_settings()?;
+    let settings = settings_for(tree_root(cwd).as_deref())?;
     let mut code = CodeService::open(cwd, &home)?;
     code.max_files = settings.code_map.max_files;
     let mut cache = ParseCache::open(&cache_path(&home)).map_err(|e| e.to_string())?;
@@ -74,7 +74,7 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
         "map" => {
             let mut code = open_fresh(&cwd, true)?;
             if rest.iter().any(|a| a == "--label") {
-                let settings = load_settings()?;
+                let settings = settings_for(tree_root(&cwd).as_deref())?;
                 let claude = crate::claude::Claude::from_env(&settings.model, &settings.effort)
                     .ok_or(
                         "no Claude credentials: set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN",

@@ -164,6 +164,26 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
 - `model` / `effort`: the compression model. `effort: "low"` keeps it cheap; for a cheaper model set e.g. `"model": "claude-haiku-5-5"`.
 - Requests use server-side refusal fallbacks (`fallbacks: "default"`), so a declined batch is retried on a fallback model inside the same call.
 
+### Team settings: `.agentmem/config.json`
+
+A repository can carry the team's settings in `.agentmem/config.json` (same keys as above). For work in that repository they are laid over the defaults, then each person's own `settings.json` is laid over them:
+
+- the person's value wins for single values (model, effort, guard mode, …);
+- `neverSend` and `skipTools` add up, so nobody drops the team's secret rules by setting their own;
+- `port` is ignored (it belongs to the machine).
+
+```json
+{
+  "neverSend": ["fixtures/customers/**", "config/prod.*"],
+  "guard": { "mode": "block-once", "impactFiles": 5 },
+  "codeMap": { "aliasLanguage": "Vietnamese" },
+  "model": "claude-opus-5-5",
+  "effort": "low"
+}
+```
+
+The worker re-reads the file when it changes; the CLI reads it on each run.
+
 Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGENT_MEMORY_PORT`, `AGENT_MEMORY_PROJECT` (force the project name), `AGENT_MEMORY_WORKER_CMD` (JSON array: another worker command), `ANTHROPIC_BASE_URL`.
 
 ## Privacy

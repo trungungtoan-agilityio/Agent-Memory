@@ -49,6 +49,7 @@
 
 - [x] P0.1 Test Windows qua CI (claude_pid trên Windows); log CI lỗi được giữ ở nhánh `ci-logs/<os>`
 - [x] P0.2 Quét secret trước khi lưu/gửi; không bao giờ đọc nội dung file bí mật (`neverSend`)
+- [x] P0.3 Cấu hình chung của team trong `.agentmem/config.json` (người dùng vẫn thắng; `neverSend`, `skipTools` cộng dồn)
 
 ## Cho team
 
