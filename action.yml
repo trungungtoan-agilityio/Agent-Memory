@@ -1,0 +1,72 @@
+name: agent-memory impact
+description: Comment on a pull request with what it changes and everything that can break (routes, screens, callers, other repositories) and the tests to run.
+branding:
+  icon: git-pull-request
+  color: blue
+inputs:
+  base:
+    description: Branch to compare with (default the pull request's base branch)
+    default: ""
+  comment:
+    description: Post (or update) a comment on the pull request
+    default: "true"
+  working-directory:
+    description: The repository to look at
+    default: "."
+  version:
+    description: agent-memory release to use (latest, or a tag such as v0.2.0); built with cargo when there is no release asset
+    default: latest
+  github-token:
+    description: Token used to comment
+    default: ${{ github.token }}
+outputs:
+  report:
+    description: Path of the Markdown report
+    value: ${{ steps.impact.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - name: Install agent-memory
+      shell: bash
+      env:
+        AGENT_MEMORY_VERSION: ${{ inputs.version }}
+      run: |
+        "$GITHUB_ACTION_PATH/scripts/install.sh"
+        echo "$GITHUB_ACTION_PATH/bin" >> "$GITHUB_PATH"
+    - name: Impact of the change
+      id: impact
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        AGENT_MEMORY_HOME: ${{ runner.temp }}/agent-memory
+        BASE: ${{ inputs.base || github.base_ref }}
+      run: |
+        set -euo pipefail
+        base="${BASE:-}"
+        if [ -z "$base" ]; then base="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD || echo origin/main)"; fi
+        # a pull request's checkout has origin/<base> once fetched; a local branch works as it is
+        if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+          git fetch --no-tags --quiet origin "$base"
+          base="origin/$base"
+        fi
+        report="$RUNNER_TEMP/agent-memory-impact.md"
+        agent-memory index >/dev/null
+        agent-memory impact --diff "$base" > "$report"
+        cat "$report" >> "$GITHUB_STEP_SUMMARY"
+        echo "report=$report" >> "$GITHUB_OUTPUT"
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event.pull_request.number
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ github.event.pull_request.number }}
+        REPORT: ${{ steps.impact.outputs.report }}
+      run: |
+        set -euo pipefail
+        id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+          --jq '.[] | select(.body | startswith("<!-- agent-memory:impact -->")) | .id' | head -n 1)"
+        if [ -n "$id" ]; then
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$REPORT" >/dev/null
+        else
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$REPORT" >/dev/null
+        fi

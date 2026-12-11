@@ -57,6 +57,7 @@
 - [x] P1.3 Next.js (`PAGE /x`, route handler), request `fetch`/`axios`/`requests`/`http.Get` nối với route cùng method và path (một phần P1.6 trong một repo)
 - [x] P1.4 Dart/Flutter (widget, render trong `build()`, `GoRoute`, `dio`/`http`, `testWidgets`; bỏ qua file sinh tự động)
 - [x] P1.5 Workspace nhiều repo (`workspace.repos` trong `.agentmem/config.json`, `where --workspace`, impact nối route backend → code web/mobile và test ở repo khác)
+- [x] P1.7 `impact --diff` cho cả branch/PR (Markdown, checklist test) và GitHub Action comment lên PR
 
 ## Cho team
 
