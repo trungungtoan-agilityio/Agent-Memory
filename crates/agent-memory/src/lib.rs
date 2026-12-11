@@ -7,6 +7,7 @@
 pub mod claude;
 pub mod claude_pid;
 pub mod cli_code;
+pub mod cli_memory;
 pub mod code;
 pub mod config;
 pub mod hook;

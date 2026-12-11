@@ -7,7 +7,6 @@ use crate::claude_pid::claude_pid;
 use crate::config::{ensure_home, load_settings};
 use crate::http;
 use serde_json::Value;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -58,9 +57,8 @@ pub fn worker_up(port: u16, timeout: Duration) -> bool {
     matches!(http::get(port, "/health", timeout), Ok(r) if r.status == 200)
 }
 
-/// How to start the worker: `AGENT_MEMORY_WORKER_CMD` (a JSON array), else the
-/// TypeScript worker next to this binary (`<plugin>/bin/agent-memory` →
-/// `<plugin>/dist/cli.js`) or under `CLAUDE_PLUGIN_ROOT`.
+/// How to start the worker: `AGENT_MEMORY_WORKER_CMD` (a JSON array), else this
+/// binary's own `worker` command.
 pub fn worker_command() -> Option<Vec<String>> {
     if let Ok(raw) = std::env::var("AGENT_MEMORY_WORKER_CMD") {
         if let Ok(cmd) = serde_json::from_str::<Vec<String>>(&raw) {
@@ -69,27 +67,8 @@ pub fn worker_command() -> Option<Vec<String>> {
             }
         }
     }
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(root) = exe.parent().and_then(|bin| bin.parent()) {
-            roots.push(root.to_path_buf());
-        }
-    }
-    if let Some(r) = std::env::var_os("CLAUDE_PLUGIN_ROOT") {
-        roots.push(PathBuf::from(r));
-    }
-    roots
-        .into_iter()
-        .map(|r| r.join("dist").join("cli.js"))
-        .find(|p| p.exists())
-        .map(|cli| {
-            vec![
-                "node".into(),
-                "--no-warnings".into(),
-                cli.to_string_lossy().into_owned(),
-                "worker".into(),
-            ]
-        })
+    let exe = std::env::current_exe().ok()?;
+    Some(vec![exe.to_string_lossy().into_owned(), "worker".into()])
 }
 
 /// Start the worker in the background, detached from this process.

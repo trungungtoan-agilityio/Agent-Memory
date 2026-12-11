@@ -36,6 +36,15 @@
 - [ ] Đánh dấu item "có thể đã cũ" khi file của nó có commit mới
 - [ ] Cầu nối với Genii: đẩy tóm tắt theo feature thành note `project`, đọc `preference` của Genii
 
+## Rust (0.2)
+
+- [x] Hook client: ~40 ms thay vì ~650 ms mỗi hook (#11)
+- [x] Index code, tìm kiếm, impact, guard: index nhanh hơn ~2,4 lần, cùng kết quả (#12)
+- [x] Worker + MCP: 4 phiên ~103 MB thay vì ~541 MB (#13)
+- [x] Claude API qua HTTPS: nén dữ liệu, `map --label` (#14)
+- [x] Plugin chạy hoàn toàn bằng binary, tự tải từ GitHub Releases, bỏ TypeScript (#15)
+- [ ] Đọc profile `ant auth login` (hiện chỉ `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`)
+
 ## Cho team
 
 - [x] Chia sẻ cho team trong `.agentmem/`: glossary, tên feature, lịch sử (mỗi item/bước một file, bản mới hơn thắng, không ghi đè bản mới hơn)

@@ -119,11 +119,11 @@ impl CodeService {
         let labels = self.team_labels();
         let labels_json = serde_json::to_string(&labels).unwrap_or_default();
         let stale = self.index.get_meta("features_version").as_deref() != Some(FEATURES_VERSION);
-        let labels_changed = self.index.get_meta("team_labels_rs").as_deref() != Some(&labels_json);
+        let labels_changed = self.index.get_meta("team_labels").as_deref() != Some(&labels_json);
         if report.parsed > 0 || report.removed > 0 || stale || labels_changed {
             rebuild_features(&self.index, &labels, now_ms()).map_err(|e| e.to_string())?;
             self.index
-                .set_meta("team_labels_rs", &labels_json)
+                .set_meta("team_labels", &labels_json)
                 .map_err(|e| e.to_string())?;
         }
         self.glossary.reload();

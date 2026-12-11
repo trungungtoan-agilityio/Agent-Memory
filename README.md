@@ -58,23 +58,23 @@ Besides observations, the compressor keeps **items** for each repository (identi
 
 agent-memory also keeps an index of the code itself, so Claude can find existing code instead of grepping file by file (and rewriting what already exists).
 
-- Parses TypeScript, TSX and JavaScript with tree-sitter (WASM, no native build).
+- Parses TypeScript, TSX and JavaScript with tree-sitter (native, on all cores).
 - Records functions, classes, methods, components, types, routes (Express-style and Nest decorators), event emit/listen by name, tests, imports, calls, `new` and JSX renders.
 - Links imports to files (relative paths, `tsconfig` path aliases) and calls to definitions.
 - Incremental: only files whose content changed are parsed again.
 - MCP tools: `where_is` (find code by words; camelCase is split, Vietnamese accents are ignored) and `symbol_info` (definition, members, what it uses, who uses it).
 
 ```bash
-node dist/cli.js index              # index the current working tree
-node dist/cli.js where receipt pay  # find code
-node dist/cli.js info ReceiptService
+agent-memory index              # index the current working tree
+agent-memory where receipt pay  # find code
+agent-memory info ReceiptService
 ```
 
 Indexes live in `~/.agent-memory/code/`, one per working tree.
 
 ### Many sessions, worktrees and branches at once
 
-- **One shared worker** holds the code index of every working tree on the machine. MCP servers (one per Claude Code window) only forward code-tool calls to it and stay small; without a worker they fall back to indexing in-process (`AGENT_MEMORY_LOCAL_CODE=1` forces this).
+- **One shared worker** holds the code index of every working tree on the machine. MCP servers (one per Claude Code window, ~6 MB each) only forward code-tool calls to it; without a worker they fall back to indexing in-process (`AGENT_MEMORY_LOCAL_CODE=1` forces this).
 - **Parse cache by file content** (`~/.agent-memory/code/parse-cache.db`): worktrees and branches of one repository share most files, so the second worktree indexes almost without parsing.
 - **File watching**: a save or `git checkout` marks the tree dirty and it is re-indexed ~1.5 s later. Indexing yields to the worker between files, so hooks are answered while it runs.
 - Only **git working trees** are indexed (never a home or temp folder), and at most `codeMap.maxFiles` (default 50,000) source files.
@@ -96,46 +96,47 @@ Files are grouped into **features** from their folders and file names (`src/rece
 - The glossary is a plain file anyone can edit: `.agentmem/glossary.yml` in the repo when it exists (shared with the team), else next to the personal index.
 
 ```bash
-node dist/cli.js map --label                  # name features, grow the glossary (Claude API)
-node dist/cli.js feature đăng ký học
-node dist/cli.js glossary "phiếu thu = receipt, payment receipt"
+agent-memory map --label                  # name features, grow the glossary (Claude API)
+agent-memory feature đăng ký học
+agent-memory glossary "phiếu thu = receipt, payment receipt"
 ```
 
-## Rust (in progress)
+## Implementation
 
-agent-memory is moving to Rust, one part at a time, keeping the same data formats, CLI, hooks and MCP tools (`crates/agent-memory`).
+agent-memory is one native binary (Rust, `crates/agent-memory`): hooks, the worker, the MCP server and the CLI. It replaced a TypeScript implementation (0.1) with the same data formats, hooks, MCP tools and CLI; existing databases and `.agentmem/` folders are read as they are.
 
-| Part | Status | Measured on a 2-core Linux ride |
+Measured against the TypeScript version on [midday](https://github.com/midday-ai/midday) (2,027 files) on a 2-core Linux machine:
+
+| | TypeScript 0.1 | Rust 0.2 |
 |---|---|---|
-| Hook client (`agent-memory hook <event>`) | **Rust** | ~40 ms per hook instead of ~650 ms; peak memory ~2.3 MB instead of ~72 MB |
-| Code index, search, impact, guard | **Rust** (CLI: `index`, `where`, `info`, `impact`, `feature`, `map`, `glossary`) | midday (2,027 files): first index ~10 s instead of ~23 s (parsed in parallel), re-index ~0.15 s instead of ~1.4 s, ~84 MB instead of ~195 MB; same search results (10/12 in the top 5) |
-| Worker, MCP server | **Rust** (`agent-memory worker`, `agent-memory mcp`; opt in with `AGENT_MEMORY_WORKER_CMD`, default switches in phase 5) | 4 sessions on midday: ~103 MB in all instead of ~541 MB (each MCP process ~6 MB instead of ~82 MB); first answer ~14 s instead of ~32 s |
-| Claude API calls | **Rust** (HTTPS with rustls; structured outputs, refusal fallbacks, retries on 429/5xx) for the worker's compressor and `map --label` | credentials: `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` (no `ant auth login` profile yet) |
-
-Build the binary with `npm run build:rust` (needs [Rust](https://rustup.rs)); it is copied to `bin/agent-memory`. The hooks use it when it is there and fall back to Node otherwise. The Rust index is kept in its own file (`*.rs.db`, `parse-cache.rs.db`) until the worker moves to Rust. Until the worker is in Rust, the binary starts the TypeScript worker (`dist/cli.js`), or the command in `AGENT_MEMORY_WORKER_CMD` (a JSON array).
+| One hook | ~650 ms, ~72 MB | ~40 ms, ~2.3 MB |
+| First index / re-index with no change | ~23 s / ~1.4 s | ~10 s / ~0.15 s |
+| 4 Claude Code windows at once (MCP + worker) | ~541 MB | ~103 MB |
+| Benchmark: right file in the top 5 (`bench/`) | 10/12 | 10/12, same ranks |
 
 ## Requirements
 
-- Node.js **22.13+** (uses the built-in `node:sqlite`; no native modules)
-- Claude API credentials, found the SDK's usual way: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or a profile from `ant auth login`
+- Claude Code
+- Claude API credentials for compression and `map --label`: `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` (without them, events are queued and everything else works)
+- Nothing else at run time. To build from source: [Rust](https://rustup.rs) (stable).
 
 ## Install as a Claude Code plugin
 
 ```bash
-git clone <this repo> agent-memory && cd agent-memory
-npm ci && npm run build
-claude plugin marketplace add "$PWD"
+claude plugin marketplace add trungungtoan-agilityio/Agent-Memory   # or a local clone's path
 claude plugin install agent-memory@agent-memory
 ```
 
-The worker starts on its own the first time a hook runs. You can also manage it by hand:
+On first use `scripts/run.sh` downloads the binary for your machine from the latest GitHub release into the plugin's `bin/` (`scripts/install.sh`; `AGENT_MEMORY_VERSION=v0.2.0` pins a version). Without a release asset it builds with `cargo` when Rust is installed. Hooks never fail a session: without the binary they print a message and exit 0.
+
+The worker starts on its own the first time a hook runs. By hand:
 
 ```bash
-node dist/cli.js start     # background worker
-node dist/cli.js status    # is it up, and counts
-node dist/cli.js stop
-node dist/cli.js context   # what a new session in this folder would get
-node dist/cli.js search sqlite lock
+agent-memory start     # background worker
+agent-memory status    # is it up, and counts
+agent-memory stop
+agent-memory context   # what a new session in this folder would get
+agent-memory search sqlite lock
 ```
 
 Open **http://127.0.0.1:37888** to browse and search the memory.
@@ -162,7 +163,7 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
 - `model` / `effort`: the compression model. `effort: "low"` keeps it cheap; for a cheaper model set e.g. `"model": "claude-haiku-5-5"`.
 - Requests use server-side refusal fallbacks (`fallbacks: "default"`), so a declined batch is retried on a fallback model inside the same call.
 
-Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGENT_MEMORY_PORT`, `AGENT_MEMORY_PROJECT` (force the project name).
+Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGENT_MEMORY_PORT`, `AGENT_MEMORY_PROJECT` (force the project name), `AGENT_MEMORY_WORKER_CMD` (JSON array: another worker command), `ANTHROPIC_BASE_URL`.
 
 ## Privacy
 
@@ -173,10 +174,14 @@ Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGEN
 ## Development
 
 ```bash
-npm ci
-npm run typecheck && npm run lint && npm test
-npm run build
+cargo fmt --check
+cargo clippy --release --all-targets -- -D warnings
+cargo test --release
+cargo build --release && cp target/release/agent-memory bin/   # use this build in the plugin
+node bench/locate.mjs <repo> bench/midday.queries.json bench/midday.glossary.yml   # search benchmark
 ```
+
+Releases: push a tag `v*`; `.github/workflows/release.yml` builds Linux (x86_64, aarch64, static musl), macOS (x86_64, aarch64) and Windows (x86_64) binaries and attaches them to the GitHub release.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together and [docs/FEATURES.md](docs/FEATURES.md) for the feature list and what is planned.
 

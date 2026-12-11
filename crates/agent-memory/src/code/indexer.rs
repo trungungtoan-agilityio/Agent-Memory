@@ -33,8 +33,7 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Where the index of a working tree lives: `<home>/code/<name>-<sha1(root)[..10]>.rs.db`.
-/// (`.rs.db`: kept apart from the TypeScript index until the worker moves to Rust.)
+/// Where the index of a working tree lives: `<home>/code/<name>-<sha1(root)[..10]>.db`.
 pub fn index_path(root: &Path, home: &Path) -> PathBuf {
     let dir = home.join("code");
     let _ = std::fs::create_dir_all(&dir);
@@ -54,13 +53,13 @@ pub fn index_path(root: &Path, home: &Path) -> PathBuf {
             }
         })
         .collect();
-    dir.join(format!("{name}-{}.rs.db", &id[..10]))
+    dir.join(format!("{name}-{}.db", &id[..10]))
 }
 
 pub fn cache_path(home: &Path) -> PathBuf {
     let dir = home.join("code");
     let _ = std::fs::create_dir_all(&dir);
-    dir.join("parse-cache.rs.db")
+    dir.join("parse-cache.db")
 }
 
 /// Source files of a working tree: tracked and untracked-but-not-ignored.

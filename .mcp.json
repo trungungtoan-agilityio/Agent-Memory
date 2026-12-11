@@ -1,8 +1,10 @@
 {
   "mcpServers": {
     "agent-memory": {
-      "command": "node",
-      "args": ["--no-warnings", "${CLAUDE_PLUGIN_ROOT}/dist/cli.js", "mcp"]
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh",
+      "args": [
+        "mcp"
+      ]
     }
   }
 }

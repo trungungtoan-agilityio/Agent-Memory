@@ -2,18 +2,22 @@
 
 ## Parts
 
-| Part | File(s) | Role |
+One binary, `agent-memory` (Rust, `crates/agent-memory/src`):
+
+| Part | Module | Role |
 |---|---|---|
-| CLI | `src/cli.ts` | One binary: `worker`, `start/stop/status`, `hook <event>`, `mcp`, `context`, `search`. |
-| Hooks client | `src/hooks/client.ts` | Runs inside each Claude Code hook. Reads the hook JSON on stdin, starts the worker if needed, posts the event. Never fails the hook (always exits 0). |
-| Worker | `src/worker/server.ts` | `node:http` server on 127.0.0.1. Event endpoints, JSON API, viewer. |
-| Ingest | `src/worker/ingest.ts` | Validates hook payloads (zod), applies privacy filters and tool skip rules, writes to the store. |
-| Processor | `src/worker/processor.ts` | Drains the queue in batches per session; writes summaries on session end. One run at a time; retries with a cap. |
-| Compressor | `src/compress/*` | `Compressor` interface; `ClaudeCompressor` uses structured outputs (`messages.parse` + zod) so answers always match the schema. |
-| Store | `src/db/*` | `node:sqlite` with WAL, versioned migrations (`PRAGMA user_version`), FTS5 indexes kept in sync by triggers. |
-| Context | `src/context/builder.ts` | Builds the SessionStart text within a token budget. |
-| MCP | `src/mcp/server.ts` | stdio MCP server reading the store directly. |
-| Viewer | `viewer/index.html` | Static page served by the worker; uses the JSON API. |
+| CLI | `main.rs`, `cli_code.rs`, `cli_memory.rs` | `hook`, `mcp`, `worker`, `start/stop/status`, code and memory commands. |
+| Hook client | `hook.rs`, `http.rs` | Runs inside each Claude Code hook (~40 ms). Reads the hook JSON, adds the Claude Code pid, starts the worker if needed, posts the event over a tiny local HTTP client. Always exits 0. |
+| Worker | `worker/server.rs` | tiny_http on 127.0.0.1, a few threads. Event endpoints, `/code/tool`, JSON API, the embedded viewer. |
+| Ingest | `worker/ingest.rs` | Validates hook payloads, privacy filters, skip rules, claims and parallel-edit warnings, the pre-edit guard. Lock order: a code map is never locked while the memory store is held. |
+| Processor | `worker/processor.rs` | Its own thread and connection: drains the queue in batches per session into observations and history; summaries at session end; retries with a cap. |
+| Compressor | `worker/compressor.rs`, `claude.rs` | `Compressor` trait; `ClaudeCompressor` calls the Messages API over HTTPS (structured outputs with strict JSON schemas, refusal fallbacks, retries). |
+| Memory store | `memory/store.rs`, `memory/schema.rs` | SQLite (rusqlite, bundled) with WAL, versioned migrations (`PRAGMA user_version`), FTS5 indexes kept in sync by triggers. |
+| History, team | `memory/history.rs`, `memory/team.rs`, `memory/git_sync.rs`, `memory/transcript.rs` | Features / decisions / bugs with versions and steps; `.agentmem/` files; merged commits; Claude's words from the transcript. |
+| Context | `memory/context.rs` | The SessionStart index within a token budget. |
+| Code map | `code/*` | tree-sitter extraction, index (one SQLite per working tree), features, glossary, search, impact, guard, tools. Re-indexing runs in its own thread with its own connection (`worker/registry.rs`), watched with notify. |
+| MCP | `mcp.rs` | JSON-RPC 2.0 on stdio, written by hand (no async runtime, ~6 MB per process). Code tools go to the worker. |
+| Viewer | `viewer/index.html` | Static page embedded in the binary; uses the JSON API. |
 
 ## Data flow
 
@@ -46,11 +50,11 @@ The queue lives in SQLite, so nothing is lost if the worker stops: pending event
 Lifecycle columns on `observations` and `items`: `pinned` (always in context), `used_at` (last read in full), `deleted_at` (forgotten; hidden from every query, purged after 30 days). Observations also carry `branch`, `commit_sha` and `feature`.
 | `*_fts` | FTS5 external-content indexes, `unicode61 remove_diacritics 2` (accent-insensitive, e.g. Vietnamese). |
 
-Add a migration by appending to `MIGRATIONS` in `src/db/schema.ts`; never edit an old one.
+Add a migration by appending to `MIGRATIONS` in `memory/schema.rs` (`CODE_MIGRATIONS` in `code/schema.rs` for the code index); never edit an old one.
 
 ## Project identity and scopes
 
-A session's project is the **repository id** in a git working tree (origin URL without credentials, else the shared git dir), so clones and worktrees of one repository share memory; elsewhere it is the folder's name (`src/project.ts`). `AGENT_MEMORY_PROJECT` overrides it.
+A session's project is the **repository id** in a git working tree (origin URL without credentials, else the shared git dir), so clones and worktrees of one repository share memory; elsewhere it is the folder's name (`memory/context.rs`). `AGENT_MEMORY_PROJECT` overrides it.
 
 | Scope | Where | What |
 |---|---|---|
@@ -64,7 +68,8 @@ A session's project is the **repository id** in a git working tree (origin URL w
 
 ## Extension points
 
-- **Another compressor** (local model, rules): implement `Compressor` and pass it to `Processor`.
-- **Another context strategy**: replace `buildContext`; it only needs the store.
-- **New MCP tool**: `server.registerTool(...)` in `src/mcp/server.ts`.
-- **New hook event**: add it to `HOOK_EVENTS`, an ingest handler, a route, and `hooks/hooks.json`.
+- **Another compressor** (local model, rules): implement `worker::compressor::Compressor` and pass it to `worker::run`.
+- **Another context strategy**: replace `memory::context::build_context`; it only needs the store.
+- **New MCP tool**: add it to `mcp_tools.json` (name, description, input schema) and to `McpServer::call` (or `code::tools::run_code_tool` for a code tool).
+- **New hook event**: add it to `hook::EVENTS`, an `Ingest` method, a route in `worker/server.rs`, and `hooks/hooks.json`.
+- **Another language** for the code map: a grammar in `code/languages.rs` and, where its syntax differs, cases in `code/extract.rs`.
