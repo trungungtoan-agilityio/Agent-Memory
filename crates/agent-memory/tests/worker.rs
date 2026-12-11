@@ -666,3 +666,48 @@ fn secrets_never_reach_memory() {
     let all = format!("{:?}", ev);
     assert!(!all.contains("hunter2") && !all.contains("s3cretPass") && !all.contains("sk-ant"));
 }
+
+#[test]
+fn team_config_applies_per_repository() {
+    let dir = temp();
+    let repo = dir.join("web");
+    std::fs::create_dir_all(repo.join(".agentmem")).unwrap();
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(
+        repo.join(".agentmem/config.json"),
+        r#"{ "port": 1, "neverSend": ["fixtures/customers/**"], "skipTools": ["Glob"], "guard": { "mode": "warn" }, "maxToolChars": 100 }"#,
+    )
+    .unwrap();
+    let mut ing = ingest_for(&dir.join("m.db"), Settings::default(), None);
+    // the person keeps their own value; lists add up
+    ing.personal = json!({ "maxToolChars": 200, "skipTools": ["LS"] });
+    let cwd = repo.to_string_lossy().to_string();
+    let s = ing.settings_at(&repo);
+    assert_eq!(
+        s.port,
+        Settings::default().port,
+        "a team cannot set the port"
+    );
+    assert_eq!(s.guard.mode, "warn");
+    assert_eq!(s.guard.impact_files, 3);
+    assert_eq!(s.max_tool_chars, 200);
+    assert!(s.skip_tools.iter().any(|t| t == "TodoWrite"));
+    assert!(s.skip_tools.iter().any(|t| t == "Glob") && s.skip_tools.iter().any(|t| t == "LS"));
+    // the team's rules take effect for this repository only
+    ing.tool(&json!({ "session_id": "s", "cwd": cwd, "tool_name": "Read", "tool_input": { "file_path": "fixtures/customers/a.csv" }, "tool_response": "Nguyen Van A, 0901" })).ok().unwrap();
+    ing.tool(&json!({ "session_id": "s", "cwd": cwd, "tool_name": "Glob", "tool_input": {}, "tool_response": "" })).ok().unwrap();
+    ing.tool(&json!({ "session_id": "t", "cwd": dir.to_string_lossy(), "tool_name": "Glob", "tool_input": {}, "tool_response": "" })).ok().unwrap();
+    let store = Store::open(&dir.join("m.db")).unwrap();
+    let ev = store.pending_events("s", 10);
+    assert_eq!(ev.len(), 1);
+    assert!(ev[0].output.contains("withheld") && !ev[0].output.contains("Nguyen"));
+    assert_eq!(store.pending_events("t", 10).len(), 1);
+    // a change to the file is read again
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(
+        repo.join(".agentmem/config.json"),
+        r#"{ "guard": { "mode": "off" } }"#,
+    )
+    .unwrap();
+    assert_eq!(ing.settings_at(&repo).guard.mode, "off");
+}
