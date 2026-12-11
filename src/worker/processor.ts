@@ -10,6 +10,8 @@ export interface HistoryContext {
   place(session: Session): { repoId: string; root: string; branch: string | null; commit: string | null } | null;
   /** The code-map feature most of these files belong to. */
   featureOf(root: string, files: string[]): string | null;
+  /** Items created or changed in this batch (e.g. to write them to the team's .agentmem/). */
+  saved?(place: { repoId: string; root: string }, itemIds: number[]): void;
 }
 
 export interface Logger {
@@ -85,18 +87,20 @@ export class Processor {
       const result = await this.compressor.observe(this.store.promptsFor(sessionId), events, openItems);
       const drafts = result.observations;
       const where = { sessionId, branch: place?.branch ?? null, commit: place?.commit ?? null };
+      const savedIds: number[] = [];
       this.store.db.exec("BEGIN IMMEDIATE");
       try {
         this.store.addObservations(sessionId, session.project, drafts, Date.now(), where);
         if (place) {
           for (const item of result.items) {
             const feature = this.historyContext!.featureOf(place.root, item.files);
-            this.history.create(place.repoId, { ...item, feature }, where);
+            savedIds.push(this.history.create(place.repoId, { ...item, feature }, where));
           }
-          for (const u of result.updates) this.history.update(u.id, { status: u.status || null, note: u.note }, where);
+          for (const u of result.updates) if (this.history.update(u.id, { status: u.status || null, note: u.note }, where)) savedIds.push(u.id);
         }
         this.store.markEventsDone(ids);
         this.store.db.exec("COMMIT");
+        if (place && savedIds.length) this.historyContext?.saved?.(place, savedIds);
       } catch (err) {
         this.store.db.exec("ROLLBACK");
         throw err;

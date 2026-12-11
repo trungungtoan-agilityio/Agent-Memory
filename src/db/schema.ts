@@ -174,6 +174,15 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_commits_branch ON commits(repo_id, merged_branch);
   `,
+  // 4: stable ids so items and steps can be shared as files (.agentmem/) across machines
+  `
+  ALTER TABLE items ADD COLUMN uid TEXT;
+  ALTER TABLE item_events ADD COLUMN uid TEXT;
+  UPDATE items SET uid = lower(hex(randomblob(8))) WHERE uid IS NULL;
+  UPDATE item_events SET uid = lower(hex(randomblob(8))) WHERE uid IS NULL;
+  CREATE UNIQUE INDEX idx_items_uid ON items(uid);
+  CREATE UNIQUE INDEX idx_item_events_uid ON item_events(uid);
+  `,
 ];
 
 export function migrate(db: DatabaseSync): number {
