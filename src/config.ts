@@ -30,6 +30,15 @@ export const SettingsSchema = z.object({
     .default({ summaries: 5, observations: 30, tokenBudget: 4000 }),
   /** How many times a failed compression batch is retried. */
   maxAttempts: z.number().int().min(1).default(3),
+  /** Checks before Claude edits code (PreToolUse on Edit/MultiEdit/Write). */
+  guard: z
+    .object({
+      /** off: no checks; warn: tell Claude; block-once: refuse the first time so Claude looks first. */
+      mode: z.enum(["off", "warn", "block-once"]).default("warn"),
+      /** Warn when a changed symbol is used from at least this many other files. */
+      impactFiles: z.number().int().min(1).default(3),
+    })
+    .default({ mode: "warn", impactFiles: 3 }),
   /** Code map: feature names and glossary. */
   codeMap: z
     .object({

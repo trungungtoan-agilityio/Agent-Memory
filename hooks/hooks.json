@@ -3,14 +3,34 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-start", "timeout": 15 }
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-start",
+            "timeout": 15
+          }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook prompt", "timeout": 10 }
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook pre-tool",
+            "timeout": 10
+          }
         ]
       }
     ],
@@ -18,14 +38,22 @@
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook tool", "timeout": 10 }
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook tool",
+            "timeout": 10
+          }
         ]
       }
     ],
     "SessionEnd": [
       {
         "hooks": [
-          { "type": "command", "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-end", "timeout": 10 }
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" hook session-end",
+            "timeout": 10
+          }
         ]
       }
     ]
