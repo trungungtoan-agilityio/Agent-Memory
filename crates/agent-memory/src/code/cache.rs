@@ -1,6 +1,5 @@
 //! Parse results keyed by file content, shared by every working tree on the
-//! machine. Separate from the TypeScript cache (its own file) because the two
-//! extractors may differ in small ways.
+//! machine (entries are versioned by the extractor).
 
 use super::extract::{Extraction, EXTRACT_VERSION};
 use rusqlite::{params, Connection, OptionalExtension};

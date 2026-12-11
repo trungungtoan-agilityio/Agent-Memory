@@ -4,5 +4,4 @@ coverage/
 *.log
 .DS_Store
 target/
-bin/agent-memory
-bin/agent-memory.exe
+bin/

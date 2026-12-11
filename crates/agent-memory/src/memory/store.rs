@@ -1,6 +1,6 @@
 //! The memory database: sessions, prompts, the raw-event queue, observations,
 //! summaries, who-works-where, lifecycle. A port of `src/db/store.ts` on the
-//! same schema, so the Rust and TypeScript workers read each other's data.
+//! same schema, so data written by the TypeScript version (0.1) is read as is.
 
 use super::schema::MIGRATIONS;
 use crate::code::schema::migrate;

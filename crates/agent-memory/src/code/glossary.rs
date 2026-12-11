@@ -46,7 +46,7 @@ impl Glossary {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let stem = name.trim_end_matches(".db").trim_end_matches(".rs");
+            let stem = name.trim_end_matches(".db");
             index_path.with_file_name(format!("{stem}.glossary.yml"))
         }
     }

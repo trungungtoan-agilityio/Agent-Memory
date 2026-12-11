@@ -1,6 +1,6 @@
 {
   "name": "agent-memory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Persistent memory for Claude Code: records what happens in each session, compresses it with Claude, and brings it back in new sessions.",
   "license": "MIT"
 }

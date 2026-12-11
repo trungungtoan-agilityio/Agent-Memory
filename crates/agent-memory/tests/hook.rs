@@ -121,3 +121,40 @@ fn no_worker_means_a_message_and_exit_0() {
     assert!(err.contains("worker"), "{err}");
     assert!(start.elapsed().as_secs() < 12);
 }
+
+#[test]
+fn plugin_files_run_the_binary_for_known_events() {
+    let hooks: serde_json::Value =
+        serde_json::from_str(include_str!("../../../hooks/hooks.json")).unwrap();
+    let mut seen = Vec::new();
+    for groups in hooks["hooks"].as_object().unwrap().values() {
+        for g in groups.as_array().unwrap() {
+            for h in g["hooks"].as_array().unwrap() {
+                let cmd = h["command"].as_str().unwrap();
+                let event = cmd
+                    .strip_prefix("\"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" hook ")
+                    .expect(cmd);
+                assert!(agent_memory::hook::route(event).is_some(), "{event}");
+                seen.push(event.to_string());
+            }
+        }
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "pre-tool",
+            "prompt",
+            "session-end",
+            "session-start",
+            "stop",
+            "tool"
+        ]
+    );
+    let mcp: serde_json::Value = serde_json::from_str(include_str!("../../../.mcp.json")).unwrap();
+    assert_eq!(
+        mcp["mcpServers"]["agent-memory"]["command"],
+        "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh"
+    );
+    assert_eq!(mcp["mcpServers"]["agent-memory"]["args"][0], "mcp");
+}
