@@ -353,6 +353,89 @@
   }
  },
  {
+  "name": "record",
+  "description": "Record a feature, decision or bug in this repository's history when the person asks you to (\"ghi lại quyết định này\", \"note this bug\"), or add a step to one (new status, a note, files). Give id to update; otherwise kind and title create one. If the same kind and title exists it is not duplicated: you get its id to update instead. Never put secrets in it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "description": "Item to update: its #id, uid or exact title",
+     "type": "string"
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "feature",
+      "decision",
+      "bug"
+     ]
+    },
+    "title": {
+     "type": "string",
+     "description": "Short title, in the words the team uses"
+    },
+    "status": {
+     "type": "string",
+     "description": "feature: in_progress | in_review | merged | abandoned; decision: accepted | superseded; bug: open | fixing | fixed | wontfix"
+    },
+    "summary": {
+     "type": "string",
+     "description": "One or two sentences"
+    },
+    "feature": {
+     "type": "string",
+     "description": "Code-map feature key (see find_feature)"
+    },
+    "details": {
+     "type": "object",
+     "description": "decision: context, decision, reasons, alternatives. bug: symptom, cause, fix, test.",
+     "properties": {
+      "context": {
+       "type": "string"
+      },
+      "decision": {
+       "type": "string"
+      },
+      "reasons": {
+       "type": "string"
+      },
+      "alternatives": {
+       "type": "string"
+      },
+      "symptom": {
+       "type": "string"
+      },
+      "cause": {
+       "type": "string"
+      },
+      "fix": {
+       "type": "string"
+      },
+      "test": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": false
+    },
+    "files": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Repository-relative paths"
+    },
+    "note": {
+     "type": "string",
+     "description": "For an update: what happened in this step"
+    }
+   },
+   "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
   "name": "pin",
   "description": "Pin an observation or item so every new session of this project sees it (or unpin it). For facts that must not be missed, e.g. a decision everyone must follow.",
   "inputSchema": {

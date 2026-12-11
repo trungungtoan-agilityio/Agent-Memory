@@ -521,7 +521,7 @@ fn mcp_tools_and_parallel_sessions() {
     let tools = mcp
         .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
         .unwrap();
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 17);
     let call = |name: &str, args: Value| {
         mcp.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
     };
@@ -710,4 +710,141 @@ fn team_config_applies_per_repository() {
     )
     .unwrap();
     assert_eq!(ing.settings_at(&repo).guard.mode, "off");
+}
+
+#[test]
+fn people_and_agents_record_history_by_hand() {
+    let root = temp().join("shop");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&root, &["checkout", "-q", "-b", "feat/42-receipts"]);
+    std::fs::create_dir_all(root.join(".agentmem/history")).unwrap();
+    let home = temp();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_agent-memory"))
+            .args(args)
+            .current_dir(&root)
+            .env("AGENT_MEMORY_HOME", &home)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    // a lead writes an ADR, QA a bug, without a Claude session
+    let (ok, out) = run(&[
+        "decide",
+        "Tiền",
+        "lưu",
+        "bằng",
+        "số",
+        "nguyên",
+        "--decision",
+        "VND as integer minor units",
+        "--reasons",
+        "no float rounding",
+        "--alternatives",
+        "decimal strings",
+    ]);
+    assert!(ok, "{out}");
+    assert!(out.contains("Tiền lưu bằng số nguyên"), "{out}");
+    let (ok, out) = run(&[
+        "bug",
+        "Phiếu thu in sai tổng",
+        "--symptom",
+        "total off by 1đ",
+        "--files",
+        "src/receipt.ts",
+        "--status",
+        "open",
+    ]);
+    assert!(ok, "{out}");
+    // the same bug again is not duplicated
+    let (_, out) = run(&["bug", "phiếu thu  in sai tổng"]);
+    assert!(out.contains("already recorded"), "{out}");
+    // a secret in the text never lands
+    let (ok, _) = run(&[
+        "record",
+        "feature",
+        "Đăng ký học",
+        "--summary",
+        "uses key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123",
+    ]);
+    assert!(ok);
+    // wrong field or status are refused
+    let (ok, out) = run(&["bug", "x", "--decision", "y"]);
+    assert!(!ok && out.contains("no field decision"), "{out}");
+    let (ok, out) = run(&["decide", "y", "--status", "fixed"]);
+    assert!(!ok && out.contains("accepted"), "{out}");
+    // a step by title
+    let (ok, out) = run(&[
+        "update",
+        "Phiếu thu in sai tổng",
+        "--status",
+        "fixed",
+        "--note",
+        "rounded per line",
+        "--files",
+        "src/total.ts",
+    ]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("fixed") && out.contains("rounded per line"),
+        "{out}"
+    );
+
+    let db = home.join("agent-memory.db");
+    let store = Store::open(&db).unwrap();
+    let h = agent_memory::memory::history::History::new(&store.db);
+    let repo = agent_memory::code::git::repo_id(&root);
+    let items = h.all(&repo);
+    assert_eq!(items.len(), 3);
+    let bug = items.iter().find(|i| i.kind == "bug").unwrap();
+    assert_eq!(bug.status, "fixed");
+    assert_eq!(bug.files, vec!["src/receipt.ts", "src/total.ts"]);
+    assert_eq!(bug.branch.as_deref(), Some("feat/42-receipts"));
+    let feature = items.iter().find(|i| i.kind == "feature").unwrap();
+    assert!(feature.summary.contains("[secret]") && !feature.summary.contains("sk-ant"));
+    // shared at once in .agentmem
+    let shared = std::fs::read_dir(root.join(".agentmem/history"))
+        .unwrap()
+        .count();
+    assert_eq!(shared, 3);
+
+    // the MCP tool: create, no duplicate, update by id
+    let mcp = McpServer {
+        store: Store::open(&db).unwrap(),
+        cwd: root.clone(),
+        settings: Settings::default(),
+        claude_pid: 1,
+        call_code: Box::new(|_, _| Ok(String::new())),
+    };
+    let text = mcp
+        .call("record", &json!({ "kind": "decision", "title": "Use Riverpod for state", "details": { "decision": "Riverpod", "alternatives": "Bloc" } }))
+        .unwrap();
+    assert!(text.starts_with("Recorded"), "{text}");
+    let again = mcp
+        .call(
+            "record",
+            &json!({ "kind": "decision", "title": "use riverpod for state" }),
+        )
+        .unwrap();
+    assert!(again.starts_with("Already recorded"), "{again}");
+    let id = h.all(&repo).last().unwrap().id;
+    let upd = mcp
+        .call(
+            "record",
+            &json!({ "id": id, "status": "superseded", "note": "moved to Bloc" }),
+        )
+        .unwrap();
+    assert!(upd.contains("superseded"), "{upd}");
+    assert!(mcp
+        .call(
+            "record",
+            &json!({ "kind": "bug", "title": "t", "details": { "reasons": "r" } })
+        )
+        .is_err());
 }

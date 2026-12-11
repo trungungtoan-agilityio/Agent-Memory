@@ -17,6 +17,11 @@ Usage:
   agent-memory map [--label] [--all]     list features; --label names them with Claude (+ glossary)
   agent-memory glossary [term = code words, …]
   agent-memory history [feature|decision|bug] [words…]
+  agent-memory record <feature|decision|bug> <title…> [--status s] [--summary text] [--feature key]
+                     [--files a,b] [--context|--decision|--reasons|--alternatives text] [--symptom|--cause|--fix|--test text] [--force]
+  agent-memory decide <title…> [--decision …]   same as: record decision
+  agent-memory bug <title…> [--symptom …]       same as: record bug
+  agent-memory update <id|uid|title> [--status s] [--note text] [--files a,b]
   agent-memory sync                      read new commits of the default branch (merged features, fixed bugs)
   agent-memory export [dir]              write FEATURES.md, DECISIONS.md, BUGS.md (default <repo>/.agentmem/docs)
   agent-memory forget|restore|pin|unpin <observation|item> <id>
@@ -61,7 +66,8 @@ fn main() {
         }
         Some(
             cmd @ ("start" | "stop" | "status" | "context" | "search" | "history" | "sync"
-            | "export" | "forget" | "restore" | "pin" | "unpin" | "team"),
+            | "export" | "forget" | "restore" | "pin" | "unpin" | "team" | "record"
+            | "decide" | "bug" | "update"),
         ) => agent_memory::cli_memory::run(cmd, rest).unwrap_or_else(|e| fail(e)),
         Some("--version") | Some("-V") => println!("agent-memory {}", env!("CARGO_PKG_VERSION")),
         other => {

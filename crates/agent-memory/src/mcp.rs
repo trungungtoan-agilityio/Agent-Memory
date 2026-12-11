@@ -9,6 +9,7 @@ use crate::code::git::{git_top_level, repo_id, repo_key, repo_root};
 use crate::config::{ensure_home, load_settings, Settings};
 use crate::memory::context::project_for;
 use crate::memory::history::{format_items, History};
+use crate::memory::record;
 use crate::memory::store::{
     now_ms, MemoryKind, Observation, SearchOptions, Store, Summary, WorkTouch,
 };
@@ -283,6 +284,57 @@ impl McpServer {
                     );
                 }
                 format_items(&items, Some(&h), steps)
+            }
+            "record" => {
+                let Some(root) = git_top_level(&self.cwd) else {
+                    return Ok("Not inside a git working tree.".into());
+                };
+                let h = History::new(&self.store.db);
+                let (_, me) = self.place();
+                let files: Vec<String> = a
+                    .get("files")
+                    .and_then(|v| v.as_array())
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|x| x.as_str())
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(target) = s(a, "id")
+                    .map(String::from)
+                    .or_else(|| i(a, "id").map(|n| n.to_string()))
+                {
+                    let it = record::update(
+                        &h,
+                        &root,
+                        &target,
+                        s(a, "status"),
+                        s(a, "note").unwrap_or(""),
+                        &files,
+                        me.as_deref(),
+                        now,
+                    )?;
+                    format!("Updated:\n{}", format_items(&[it], Some(&h), true))
+                } else {
+                    let n = record::NewItem {
+                        kind: s(a, "kind").unwrap_or("").to_string(),
+                        title: s(a, "title").unwrap_or("").to_string(),
+                        status: s(a, "status").map(String::from),
+                        summary: s(a, "summary").unwrap_or("").to_string(),
+                        feature: s(a, "feature").map(String::from),
+                        details: a
+                            .get("details")
+                            .and_then(|d| d.as_object())
+                            .cloned()
+                            .unwrap_or_default(),
+                        files,
+                    };
+                    match record::create(&h, &root, &n, me.as_deref(), false, now)? {
+                        record::Recorded::Created(it) => format!("Recorded:\n{}", format_items(&[it], Some(&h), false)),
+                        record::Recorded::Duplicate(it) => format!("Already recorded as #{} (not duplicated); call record with id {} to add a step:\n{}", it.id, it.id, format_items(std::slice::from_ref(&it), Some(&h), false)),
+                    }
+                }
             }
             "pin" => {
                 let (kind, id) = self.kind_id(a)?;
