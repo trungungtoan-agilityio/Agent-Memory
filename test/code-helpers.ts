@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 /** Write a small project to a temp folder; returns its root and a home for indexes. */
 export function makeProject(files: Record<string, string>): { root: string; home: string } {
-  const base = mkdtempSync(join(tmpdir(), "recall-code-"));
+  const base = mkdtempSync(join(tmpdir(), "agentmem-code-"));
   const root = join(base, "proj");
   for (const [path, content] of Object.entries(files)) {
     const abs = join(root, path);

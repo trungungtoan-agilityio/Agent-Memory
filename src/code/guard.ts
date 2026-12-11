@@ -144,7 +144,7 @@ export function checkEdit(
 
   if (!notes.length) return null;
   const key = `${rel}|${keys.sort().join(",")}`;
-  const message = `recall-mem check before editing ${rel}:\n${notes.join("\n")}`;
+  const message = `agent-memory check before editing ${rel}:\n${notes.join("\n")}`;
   if (settings.mode === "block-once" && !alreadyWarned.has(key)) {
     alreadyWarned.add(key);
     return { decision: "deny", message: `${message}\nLook at these first. If the edit is still right, make the same edit again and it will go through.` };

@@ -8,7 +8,7 @@ import { Store } from "../src/db/store.js";
 import type { Observation, ObservationDraft, Prompt, RawEvent, SummaryDraft } from "../src/types.js";
 
 export function tempStore(): Store {
-  return new Store(join(mkdtempSync(join(tmpdir(), "recall-mem-")), "test.db"));
+  return new Store(join(mkdtempSync(join(tmpdir(), "agent-memory-")), "test.db"));
 }
 
 export function settings(over: Partial<Settings> = {}): Settings {

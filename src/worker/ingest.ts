@@ -191,7 +191,7 @@ function codeMapContext(code: CodeService | null, settings: Settings): string {
   if (!code || settings.codeMap.contextTokens === 0 || !code.isIndexed()) return "";
   const map = code.featureMap(settings.codeMap.contextTokens);
   if (!map) return "";
-  return `# Code map of this repository (recall-mem)
-Before searching files or writing new code, use the recall-mem tools: find_feature (accepts Vietnamese or product words), where_is, symbol_info.
+  return `# Code map of this repository (agent-memory)
+Before searching files or writing new code, use the agent-memory tools: find_feature (accepts Vietnamese or product words), where_is, symbol_info.
 ${map}`;
 }

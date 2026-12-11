@@ -91,13 +91,13 @@ export async function runHook(event: HookEvent): Promise<void> {
     const settings = loadSettings();
     const body = withClaudePid(await readStdin());
     if (!(await ensureWorker(settings))) {
-      process.stderr.write("recall-mem: worker is not running; event dropped\n");
+      process.stderr.write("agent-memory: worker is not running; event dropped\n");
       return;
     }
     // SessionStart waits for the context; the others hand off and return.
     const res = await post(`${workerUrl(settings)}${HOOK_EVENTS[event]}`, body, event === "session-start" ? 8000 : 5000);
     if (!res.ok) {
-      process.stderr.write(`recall-mem: worker answered ${res.status}: ${await res.text()}\n`);
+      process.stderr.write(`agent-memory: worker answered ${res.status}: ${await res.text()}\n`);
       return;
     }
     if (event === "pre-tool") {
@@ -114,6 +114,6 @@ export async function runHook(event: HookEvent): Promise<void> {
       }
     }
   } catch (err) {
-    process.stderr.write(`recall-mem: ${(err as Error).message}\n`);
+    process.stderr.write(`agent-memory: ${(err as Error).message}\n`);
   }
 }

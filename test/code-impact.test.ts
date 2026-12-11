@@ -52,6 +52,10 @@ describe("impact", () => {
 });
 
 describe("edit guard", () => {
+  it("blocks once by default", () => {
+    expect(settings().guard).toEqual({ mode: "block-once", impactFiles: 3 });
+  });
+
   it("finds names a piece of code defines", () => {
     expect(
       definedNames(`export async function createInvoice(a) {}\nconst sumLines = (x: number[]) => 0;\nexport default class InvoiceService {}\nlet z = 1;\nconst fmt = function () {};`),
