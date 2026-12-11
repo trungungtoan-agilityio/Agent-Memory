@@ -2,7 +2,7 @@
 //! them, parse the changed ones **in parallel**, store, resolve edges.
 
 use super::cache::ParseCache;
-use super::extract::{extract, is_test_path, Extraction, EXTRACT_VERSION};
+use super::extract::{extract_for, is_test_path, Extraction, EXTRACT_VERSION};
 use super::git::git;
 use super::languages::{language_for, Lang};
 use super::store::{CodeIndex, FileInfo};
@@ -24,6 +24,14 @@ const SKIP_DIRS: &[&str] = &[
     ".turbo",
     ".cache",
     "vendor",
+    "venv",
+    ".venv",
+    "__pycache__",
+    "site-packages",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    "migrations",
 ];
 
 pub fn now_ms() -> i64 {
@@ -235,7 +243,7 @@ fn parse_one(lang: Lang, text: &[u8]) -> Option<Extraction> {
         }
         let parser = &mut parsers.iter_mut().find(|(l, _)| *l == lang)?.1;
         let tree = parser.parse(text, None)?;
-        Some(extract(&tree, text))
+        Some(extract_for(lang, &tree, text))
     })
 }
 

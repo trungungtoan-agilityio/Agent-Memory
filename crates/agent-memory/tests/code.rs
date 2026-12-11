@@ -413,3 +413,128 @@ fn object_member_functions_are_methods() {
     assert_eq!(kinds(&code.index, "customersRouter.upsert"), ["method"]);
     assert!(kinds(&code.index, "customersRouter.label").is_empty());
 }
+
+fn polyglot() -> Vec<(String, String)> {
+    [
+        ("backend/go.mod", "module github.com/acme/api\n\ngo 1.22\n"),
+        (
+            "backend/internal/receipt/service.go",
+            "package receipt\n\n// CreateReceipt stores a receipt.\nfunc CreateReceipt(in Input) (*Receipt, error) {\n\tr := &Receipt{Total: Total(in.Items)}\n\tbus.Publish(\"receipt.created\", r)\n\treturn r, nil\n}\n",
+        ),
+        (
+            "backend/internal/receipt/total.go",
+            "package receipt\n\nfunc Total(items []Item) int64 { return 0 }\n\ntype Receipt struct{ Total int64 }\n",
+        ),
+        (
+            "backend/internal/receipt/service_test.go",
+            "package receipt\n\nimport \"testing\"\n\nfunc TestCreateReceipt(t *testing.T) { CreateReceipt(Input{}) }\n",
+        ),
+        (
+            "backend/cmd/api/main.go",
+            "package main\n\nimport (\n\t\"net/http\"\n\t\"github.com/acme/api/internal/receipt\"\n)\n\nfunc createHandler(w http.ResponseWriter, r *http.Request) { receipt.CreateReceipt(receipt.Input{}) }\n\nfunc main() {\n\thttp.HandleFunc(\"POST /receipts\", createHandler)\n}\n",
+        ),
+        (
+            "worker/app/services/receipt.py",
+            "from app.core.money import round_vnd\n\n\nclass ReceiptPrinter:\n    \"\"\"Prints receipts.\"\"\"\n\n    def print_receipt(self, receipt):\n        return round_vnd(receipt.total)\n",
+        ),
+        ("worker/app/core/__init__.py", ""),
+        ("worker/app/core/money.py", "def round_vnd(x):\n    return int(x)\n"),
+        (
+            "worker/app/api.py",
+            "from fastapi import APIRouter\nfrom .services.receipt import ReceiptPrinter\n\nrouter = APIRouter(prefix=\"/print\")\n\n\n@router.post(\"/receipts\")\ndef print_one(id: int):\n    return ReceiptPrinter().print_receipt(id)\n",
+        ),
+        (
+            "worker/tests/test_money.py",
+            "from app.core.money import round_vnd\n\n\ndef test_round():\n    assert round_vnd(1.2) == 1\n",
+        ),
+        ("worker/app/models_pb2.py", "class Generated: pass\n"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect()
+}
+
+#[test]
+fn go_and_python_are_indexed_and_linked() {
+    let code = service(&polyglot());
+    let idx = &code.index;
+    assert_eq!(
+        idx.stats().unwrap()[0],
+        ("files", 9),
+        "generated files are skipped"
+    );
+    assert_eq!(kinds(idx, "CreateReceipt"), ["function"]);
+    assert_eq!(kinds(idx, "Receipt"), ["class"]);
+    assert_eq!(kinds(idx, "POST /receipts"), ["route"]);
+    assert_eq!(kinds(idx, "POST /print/receipts"), ["route"]);
+    assert_eq!(kinds(idx, "ReceiptPrinter.print_receipt"), ["method"]);
+    // a Go call into another package resolves through go.mod's module path
+    let create = &code.info("CreateReceipt", 30)[0];
+    let users: Vec<String> = create
+        .used_by
+        .iter()
+        .map(|(k, f, p, _)| format!("{p}:{k}:{f}"))
+        .collect();
+    assert!(
+        users
+            .iter()
+            .any(|u| u.starts_with("backend/cmd/api/main.go:call:createHandler")),
+        "{users:?}"
+    );
+    assert!(
+        users
+            .iter()
+            .any(|u| u.starts_with("backend/internal/receipt/service_test.go:call")),
+        "{users:?}"
+    );
+    // same package, other file
+    let total = &code.info("Total", 30)[0];
+    assert!(total
+        .used_by
+        .iter()
+        .any(|(k, f, _, _)| k == "call" && f == "CreateReceipt"));
+    // Python: absolute import from a sub-root (worker/), and a relative one
+    let round = &code.info("round_vnd", 30)[0];
+    assert!(round
+        .used_by
+        .iter()
+        .any(|(k, _, p, _)| k == "import" && p == "worker/app/services/receipt.py"));
+    let printer = &code.info("ReceiptPrinter", 30)[0];
+    assert!(printer
+        .used_by
+        .iter()
+        .any(|(k, _, p, _)| k == "import" && p == "worker/app/api.py"));
+    // impact: route and tests
+    let r = impact_of(idx, &resolve_targets(idx, "Total"), 3);
+    assert!(
+        r.routes.iter().any(|x| x.0 == "POST /receipts"),
+        "{:?}",
+        r.routes
+    );
+    assert!(
+        r.tests
+            .contains(&"backend/internal/receipt/service_test.go".to_string()),
+        "{:?}",
+        r.tests
+    );
+    let r = impact_of(idx, &resolve_targets(idx, "round_vnd"), 3);
+    assert!(
+        r.tests.contains(&"worker/tests/test_money.py".to_string()),
+        "{:?}",
+        r.tests
+    );
+    assert!(
+        r.routes.iter().any(|x| x.0 == "POST /print/receipts"),
+        "{:?}",
+        r.routes
+    );
+    // search finds Go and Python by plain words
+    assert_eq!(
+        code.where_is("create receipt", 3, &[], false)[0].name,
+        "CreateReceipt"
+    );
+    assert!(code
+        .where_is("print receipt", 5, &[], false)
+        .iter()
+        .any(|h| h.path == "worker/app/services/receipt.py"));
+}
