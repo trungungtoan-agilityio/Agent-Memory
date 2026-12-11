@@ -94,23 +94,41 @@ export const MIGRATIONS: string[] = [
     VALUES ('delete', old.id, old.request, old.investigated, old.learned, old.completed, old.next_steps);
   END;
   `,
+  // 2: who works on which files (parallel sessions and worktrees)
+  `
+  ALTER TABLE sessions ADD COLUMN claude_pid INTEGER;
+  ALTER TABLE sessions ADD COLUMN root TEXT;
+  ALTER TABLE sessions ADD COLUMN branch TEXT;
+  CREATE TABLE file_touches (
+    session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    repo        TEXT NOT NULL,             -- shared git dir: same for every worktree of a clone
+    path        TEXT NOT NULL,             -- repository-relative; a claim ending in "/" covers a folder
+    kind        TEXT NOT NULL,             -- edit | claim
+    note        TEXT,
+    at          INTEGER NOT NULL,
+    PRIMARY KEY (session_id, repo, path, kind)
+  );
+  CREATE INDEX idx_touches_repo ON file_touches(repo, path);
+  `,
 ];
 
 export function migrate(db: DatabaseSync): number {
-  const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  let version = row.user_version;
-  while (version < MIGRATIONS.length) {
-    const sql = MIGRATIONS[version]!;
-    db.exec("BEGIN");
+  // Each step re-reads the version inside its write transaction, so several
+  // processes opening the database at once (hooks, MCP, worker) migrate it once.
+  for (;;) {
+    db.exec("BEGIN IMMEDIATE");
     try {
-      db.exec(sql);
-      db.exec(`PRAGMA user_version = ${version + 1}`);
+      const { user_version: v } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+      if (v >= MIGRATIONS.length) {
+        db.exec("COMMIT");
+        return v;
+      }
+      db.exec(MIGRATIONS[v]!);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
       db.exec("COMMIT");
     } catch (err) {
       db.exec("ROLLBACK");
       throw err;
     }
-    version++;
   }
-  return version;
 }

@@ -5,6 +5,7 @@ import { ZodError } from "zod";
 import type { Settings } from "../config.js";
 import type { Store } from "../db/store.js";
 import { OBSERVATION_TYPES, type ObservationType } from "../types.js";
+import { runCodeTool } from "../code/tools.js";
 import { createIngest, type CodeProvider } from "./ingest.js";
 import type { Processor } from "./processor.js";
 
@@ -61,6 +62,13 @@ export function createWorker(store: Store, processor: Processor, settings: Setti
     "POST /events/tool": async (_u, req) => ingest.tool(await readJson(req)),
     "POST /events/session-end": async (_u, req) => ingest.sessionEnd(await readJson(req)),
     "POST /events/pre-tool": async (_u, req) => ingest.preTool(await readJson(req)),
+    "POST /code/tool": async (_u, req) => {
+      const body = (await readJson(req)) as { cwd?: string; name?: string; args?: Record<string, unknown> };
+      if (!body.cwd || !body.name) throw new HttpError(400, "cwd and name are required");
+      const code = codeFor?.(body.cwd);
+      if (!code) throw new HttpError(404, "no working tree at cwd");
+      return { text: await runCodeTool(code, body.name, body.args ?? {}) };
+    },
     "POST /api/process": () => {
       void processor.kick();
       return { started: true };

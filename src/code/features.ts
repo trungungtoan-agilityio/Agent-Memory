@@ -135,7 +135,7 @@ export function rebuildFeatures(index: CodeIndex): { features: number } {
   const idOf = new Map(files.map((f) => [f.path, f.id]));
   const groups = groupFiles(files.map((f) => f.path));
   const db = index.db;
-  db.exec("BEGIN");
+  db.exec("BEGIN IMMEDIATE");
   try {
     db.exec("DELETE FROM feature_files");
     const upsert = db.prepare(

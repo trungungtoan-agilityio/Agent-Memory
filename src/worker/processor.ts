@@ -67,7 +67,7 @@ export class Processor {
     const ids = events.map((e) => e.id);
     try {
       const drafts = await this.compressor.observe(this.store.promptsFor(sessionId), events);
-      this.store.db.exec("BEGIN");
+      this.store.db.exec("BEGIN IMMEDIATE");
       try {
         this.store.addObservations(sessionId, session.project, drafts);
         this.store.markEventsDone(ids);

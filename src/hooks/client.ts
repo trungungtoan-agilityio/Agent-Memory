@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { openSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { claudePid } from "../claude-pid.js";
 import { ensureHome, loadSettings, workerUrl, type Settings } from "../config.js";
 
 export const HOOK_EVENTS = {
@@ -24,7 +25,12 @@ async function post(url: string, body: string, timeoutMs: number): Promise<Respo
   });
 }
 
-export async function isWorkerUp(settings: Settings, timeoutMs = 300): Promise<boolean> {
+/** Start the worker if it is not running; true once it answers. */
+export async function ensureWorkerUp(settings: Settings, waitMs = 20_000): Promise<boolean> {
+  return ensureWorker(settings, waitMs);
+}
+
+export async function isWorkerUp(settings: Settings, timeoutMs = 1500): Promise<boolean> {
   try {
     const res = await fetch(`${workerUrl(settings)}/health`, { signal: AbortSignal.timeout(timeoutMs) });
     return res.ok;
@@ -45,14 +51,27 @@ export function spawnWorker(): void {
   child.unref();
 }
 
-async function ensureWorker(settings: Settings): Promise<boolean> {
+/** Start the worker if needed and wait for it (a cold start takes a few seconds on a slow machine). */
+async function ensureWorker(settings: Settings, waitMs = 8000): Promise<boolean> {
   if (await isWorkerUp(settings)) return true;
   spawnWorker();
-  for (let i = 0; i < 20; i++) {
+  const until = Date.now() + waitMs;
+  while (Date.now() < until) {
     await new Promise((r) => setTimeout(r, 150));
     if (await isWorkerUp(settings)) return true;
   }
   return false;
+}
+
+/** Add the Claude Code process id so the worker can tie MCP calls to this session. */
+function withClaudePid(raw: string): string {
+  try {
+    const payload = JSON.parse(raw) as Record<string, unknown>;
+    if (payload && typeof payload === "object") return JSON.stringify({ ...payload, _claude_pid: claudePid() });
+  } catch {
+    /* not JSON: pass it on as is; the worker will answer 400 */
+  }
+  return raw;
 }
 
 async function readStdin(): Promise<string> {
@@ -69,13 +88,13 @@ async function readStdin(): Promise<string> {
 export async function runHook(event: HookEvent): Promise<void> {
   try {
     const settings = loadSettings();
-    const body = await readStdin();
+    const body = withClaudePid(await readStdin());
     if (!(await ensureWorker(settings))) {
       process.stderr.write("recall-mem: worker is not running; event dropped\n");
       return;
     }
     // SessionStart waits for the context; the others hand off and return.
-    const res = await post(`${workerUrl(settings)}${HOOK_EVENTS[event]}`, body, event === "session-start" ? 5000 : 2000);
+    const res = await post(`${workerUrl(settings)}${HOOK_EVENTS[event]}`, body, event === "session-start" ? 8000 : 5000);
     if (!res.ok) {
       process.stderr.write(`recall-mem: worker answered ${res.status}: ${await res.text()}\n`);
       return;

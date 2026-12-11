@@ -8,6 +8,9 @@ export interface Session {
   started_at: number;
   ended_at: number | null;
   status: "active" | "ended";
+  claude_pid?: number | null;
+  root?: string | null;
+  branch?: string | null;
 }
 
 export interface Prompt {

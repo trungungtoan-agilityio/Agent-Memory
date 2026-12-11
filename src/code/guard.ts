@@ -94,6 +94,8 @@ export function checkEdit(
   cwd: string,
   settings: GuardSettings,
   alreadyWarned: Set<string>,
+  /** Notes from outside the code map (e.g. another session edits this file). */
+  extra: { notes: string[]; keys: string[] } = { notes: [], keys: [] },
 ): GuardDecision | null {
   if (settings.mode === "off" || !input.file_path) return null;
   const abs = isAbsolute(input.file_path) ? input.file_path : resolve(cwd, input.file_path);
@@ -101,12 +103,12 @@ export function checkEdit(
   if (rel.startsWith("..")) return null;
 
   const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
-  const file = code.index.getFile(rel);
+  const file = code.isIndexed() ? code.index.getFile(rel) : undefined;
   const olds = toolName === "MultiEdit" ? (input.edits ?? []).map((e) => e.old_string ?? "") : [input.old_string ?? ""];
   const news = toolName === "Write" ? [input.content ?? ""] : toolName === "MultiEdit" ? (input.edits ?? []).map((e) => e.new_string ?? "") : [input.new_string ?? ""];
 
-  const notes: string[] = [];
-  const keys: string[] = [];
+  const notes: string[] = [...extra.notes];
+  const keys: string[] = [...extra.keys];
 
   // 1. changing code used elsewhere
   if (file && toolName !== "Write") {
@@ -126,7 +128,7 @@ export function checkEdit(
 
   // 2. defining something that already exists
   const before = new Set(definedNames(current));
-  for (const name of news.flatMap(definedNames)) {
+  for (const name of code.isIndexed() ? news.flatMap(definedNames) : []) {
     if (before.has(name)) continue;
     const similar = similarTo(code, name, rel);
     if (similar.length) {

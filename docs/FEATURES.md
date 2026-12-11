@@ -20,7 +20,7 @@
 - [x] PR 1: index code TS/TSX/JS (tree-sitter WASM), index tăng dần, `where_is`, `symbol_info`
 - [x] PR 2: bản đồ feature + từ điển thuật ngữ (tiếng Việt ↔ tên code), `find_feature`, `feature_map`, `glossary`
 - [x] PR 3: impact (nơi dùng chung, event, UI, route, test) + cảnh báo trùng code / chặn một lần trước khi sửa (PreToolUse)
-- [ ] PR 4: daemon dùng chung cho nhiều worktree + cơ chế nhận việc
+- [x] PR 4: worker dùng chung cho mọi cửa sổ/worktree, cache parse theo nội dung, theo dõi file, `claim` / `who_is_working`, cảnh báo khi phiên khác đang sửa cùng file
 - [ ] PR 5: lịch sử feature / quyết định / bug gắn vào bản đồ
 
 ## Ý tưởng tiếp theo (chưa làm)
