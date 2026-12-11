@@ -71,7 +71,27 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                 println!("{}", format_features(&found));
             }
         }
-        "map" => println!("{}", open_fresh(&cwd, true)?.feature_map(100_000)),
+        "map" => {
+            let mut code = open_fresh(&cwd, true)?;
+            if rest.iter().any(|a| a == "--label") {
+                let settings = load_settings()?;
+                let claude = crate::claude::Claude::from_env(&settings.model, &settings.effort)
+                    .ok_or(
+                        "no Claude credentials: set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN",
+                    )?;
+                let language = settings.code_map.alias_language.clone();
+                let label = |b: &[crate::claude::Sketch]| {
+                    crate::claude::label(&claude, &language, b).map_err(|e| e.to_string())
+                };
+                let (labeled, added) =
+                    code.label_features(&label, rest.iter().any(|a| a == "--all"))?;
+                eprintln!(
+                    "labeled {labeled} features, glossary +{added} ({})",
+                    code.glossary.file.display()
+                );
+            }
+            println!("{}", code.feature_map(100_000));
+        }
         "glossary" => {
             let home = ensure_home().map_err(|e| e.to_string())?;
             let mut code = CodeService::open(&cwd, &home)?;
