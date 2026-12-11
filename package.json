@@ -10,7 +10,9 @@
     "test": "NODE_OPTIONS=--no-warnings vitest run",
     "test:watch": "vitest",
     "worker": "node --no-warnings dist/cli.js worker",
-    "mcp": "node --no-warnings dist/cli.js mcp"
+    "mcp": "node --no-warnings dist/cli.js mcp",
+    "build:rust": "cargo build --release && node -e \"const fs=require('fs');fs.mkdirSync('bin',{recursive:true});const ext=process.platform==='win32'?'.exe':'';fs.copyFileSync('target/release/agent-memory'+ext,'bin/agent-memory'+ext)\"",
+    "test:rust": "cargo test --release"
   },
   "license": "MIT",
   "dependencies": {
@@ -41,6 +43,7 @@
     "viewer",
     "hooks",
     ".claude-plugin",
-    ".mcp.json"
+    ".mcp.json",
+    "bin"
   ]
 }

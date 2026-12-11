@@ -1,0 +1,15 @@
+[package]
+name = "agent-memory"
+version = "0.2.0"
+edition = "2021"
+description = "Persistent memory and a code map for Claude Code"
+license = "MIT"
+repository = "https://github.com/trungungtoan-agilityio/Agent-Memory"
+
+[[bin]]
+name = "agent-memory"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
