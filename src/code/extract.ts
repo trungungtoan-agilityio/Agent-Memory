@@ -6,6 +6,9 @@ import type { Node, Tree } from "web-tree-sitter";
  * types are shared for everything handled here.
  */
 
+/** Bump when extract() output changes: cached parses and indexes are rebuilt. */
+export const EXTRACT_VERSION = 2;
+
 export type SymbolKind =
   | "function"
   | "class"
@@ -279,7 +282,8 @@ export function extract(tree: Tree): Extraction {
             start: line(node), end: endLine(node), signature: signatureOf(value!.type === "call_expression" ? node : value!), doc: docOf(decl ?? node),
           });
         } else if (topLevel && scope === null && exported) {
-          addSymbol({
+          // e.g. `export const customersRouter = createTRPCRouter({ ... })`: its members nest under it
+          nextScope = addSymbol({
             parent: null, name: name.text, kind: "variable", exported,
             start: line(node), end: endLine(node), signature: firstLine(node.text), doc: docOf(decl ?? node),
           });
@@ -287,6 +291,25 @@ export function extract(tree: Tree): Extraction {
         if (value?.type === "call_expression" && value.childForFieldName("function")?.text === "require") {
           const mod = stringValue(value.childForFieldName("arguments")?.namedChildren[0]);
           if (mod) addEdge(null, "import", "default", node, mod);
+        }
+        break;
+      }
+      case "pair": {
+        // object members that are functions: { upsert: protectedProcedure.input(s).mutation(async () => …) },
+        // { onClick: () => … }, reducers, handlers, route maps
+        const key = node.childForFieldName("key");
+        const value = node.childForFieldName("value");
+        const name = key?.type === "string" ? stringValue(key) : key?.type === "property_identifier" ? key.text : null;
+        const fnValue =
+          value &&
+          (/^(arrow_function|function_expression|function)$/.test(value.type) ||
+            (value.type === "call_expression" &&
+              value.childForFieldName("arguments")?.namedChildren.some((a) => a && /^(arrow_function|function_expression|function)$/.test(a.type))));
+        if (name && fnValue && /^[A-Za-z_$][\w$]*$/.test(name)) {
+          nextScope = addSymbol({
+            parent: scope, name, kind: "method", exported: false,
+            start: line(node), end: endLine(node), signature: firstLine(node.text, 160), doc: docOf(node),
+          });
         }
         break;
       }
