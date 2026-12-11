@@ -13,7 +13,7 @@ use crate::memory::record;
 use crate::memory::store::{
     now_ms, MemoryKind, Observation, SearchOptions, Store, Summary, WorkTouch,
 };
-use crate::memory::team::TeamFiles;
+use crate::memory::team::{By, TeamFiles};
 use crate::memory::time::iso;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -308,6 +308,7 @@ impl McpServer {
                     let it = record::update(
                         &h,
                         &root,
+                        By::Agent,
                         &target,
                         s(a, "status"),
                         s(a, "note").unwrap_or(""),
@@ -330,7 +331,7 @@ impl McpServer {
                             .unwrap_or_default(),
                         files,
                     };
-                    match record::create(&h, &root, &n, me.as_deref(), false, now)? {
+                    match record::create(&h, &root, By::Agent, &n, me.as_deref(), false, now)? {
                         record::Recorded::Created(it) => format!("Recorded:\n{}", format_items(&[it], Some(&h), false)),
                         record::Recorded::Duplicate(it) => format!("Already recorded as #{} (not duplicated); call record with id {} to add a step:\n{}", it.id, it.id, format_items(std::slice::from_ref(&it), Some(&h), false)),
                     }
@@ -362,6 +363,7 @@ impl McpServer {
                                 &History::new(&self.store.db),
                                 &repo_id(&root),
                                 Some(&[id]),
+                                By::Agent,
                             );
                         }
                     }
