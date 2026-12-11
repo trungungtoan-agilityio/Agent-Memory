@@ -1,0 +1,18 @@
+{
+  "repo": "https://github.com/midday-ai/midday",
+  "note": "Requests worded the way a Vietnamese product team says them. `grep` is the English word an agent would most likely search for first; `expect` matches any file that implements the request.",
+  "queries": [
+    { "query": "khớp chứng từ với giao dịch", "grep": "match", "expect": "inbox-matching|match-transaction" },
+    { "query": "xuất danh sách giao dịch", "grep": "export", "expect": "export-transactions|transactions/export-bar" },
+    { "query": "bấm giờ làm việc", "grep": "timer", "expect": "tracker-timer|tracker-entries" },
+    { "query": "tạo khách hàng mới", "grep": "customer", "expect": "(routers|queries)/customers\\.ts$|customer-create-sheet|customer-form" },
+    { "query": "tạo file PDF hóa đơn", "grep": "pdf", "expect": "invoice/src/templates/pdf|generate-invoice" },
+    { "query": "tải tài liệu lên kho tài liệu", "grep": "upload", "expect": "vault-upload-zone|routers/documents\\.ts$" },
+    { "query": "kết nối tài khoản ngân hàng", "grep": "bank", "expect": "bank-connections" },
+    { "query": "nhắc khách thanh toán hóa đơn", "grep": "reminder", "expect": "processors/invoices/|invoice-reminder" },
+    { "query": "số tháng còn hoạt động được", "grep": "runway", "expect": "reports\\.ts$|queries/reports" },
+    { "query": "cập nhật tỷ giá tiền tệ", "grep": "rate", "expect": "processors/rates/|exchange" },
+    { "query": "phân loại giao dịch", "grep": "category", "expect": "categor" },
+    { "query": "báo cáo doanh thu", "grep": "revenue", "expect": "reports\\.ts$|queries/reports|revenue" }
+  ]
+}

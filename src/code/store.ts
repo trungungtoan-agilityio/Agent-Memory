@@ -51,8 +51,11 @@ export interface WhereOptions {
   limit?: number;
   kinds?: SymbolKind[];
   includeTests?: boolean;
-  /** Extra words to search for (from the glossary), weighted like the query. */
-  expansions?: string[];
+  /**
+   * What to look for, already translated: each term is a list of alternative
+   * ways to say it, each a list of code words. Default: each query word.
+   */
+  terms?: string[][][];
 }
 
 /** Names too common to resolve across files by name alone. */
@@ -263,9 +266,11 @@ export class CodeIndex {
    */
   whereIs(query: string, opts: WhereOptions = {}): SymbolHit[] {
     const limit = opts.limit ?? 20;
-    const words = queryWords(query);
-    const extra = (opts.expansions ?? []).flatMap((e) => queryWords(e));
-    const all = [...new Set([...words, ...extra])].filter((w) => w.length > 1 || /\d/.test(w));
+    // Each term is something the result should cover; a term can be said in
+    // several ways (alternatives), each a list of words. Without a translation
+    // every query word is its own term.
+    const terms = (opts.terms ?? queryWords(query).map((w) => [[w]])).filter((t) => t.some((alt) => alt.length));
+    const all = [...new Set(terms.flat(2))].filter((w) => w.length > 1 || /\d/.test(w));
     if (all.length === 0) return [];
     const match = all.map((w) => `"${w.replaceAll('"', "")}"*`).join(" OR ");
     const kindFilter = opts.kinds?.length ? `AND s.kind IN (${opts.kinds.map(() => "?").join(",")})` : "";
@@ -277,20 +282,17 @@ export class CodeIndex {
          WHERE symbols_fts MATCH ? ${kindFilter} ${testFilter}
          ORDER BY rank LIMIT ?`,
       )
-      .all(match, ...(opts.kinds ?? []), limit * 8) as unknown as (SymbolHit & { rank: number; terms: string; pterms: string })[];
+      .all(match, ...(opts.kinds ?? []), limit * 10) as unknown as (SymbolHit & { rank: number; terms: string; pterms: string })[];
 
-    const expansionGroups = (opts.expansions ?? []).map((e) => queryWords(e)).filter((g) => g.length);
-    const has = (hay: string, w: string) => hay.split(" ").some((t) => t.startsWith(w));
-    const unionWords = [...new Set(expansionGroups.flat())];
-    const cover = (hay: string, g: string[]) => (g.length ? g.filter((w) => has(hay, w)).length / g.length : 0);
+    const has = (hay: string[], w: string) => hay.some((t) => t.startsWith(w));
+    const termScore = (hay: string[], term: string[][]) =>
+      Math.max(0, ...term.map((alt) => (alt.length ? alt.filter((w) => has(hay, w)).length / alt.length : 0)));
+    const avg = (hay: string[]) => terms.reduce((acc, t) => acc + termScore(hay, t), 0) / terms.length;
     const scored = rows.map((r) => {
-      const hay = `${r.terms} ${r.pterms}`;
-      // The query's own words count most. Expansions count a little less: covering all
-      // of them together ("tạo"→create + "phiếu thu"→receipt) beats covering one.
-      const single = Math.max(0, ...expansionGroups.map((g) => cover(hay, g)));
-      const coverage = Math.max(cover(hay, words), 0.8 * Math.max(cover(hay, unionWords), 0.75 * single));
-      const nameHit =
-        words.length && words.every((w) => has(r.terms, w)) ? 1 : 0.6 * cover(r.terms, unionWords);
+      const nameWords = r.terms.split(" ");
+      const coverage = avg([...nameWords, ...r.pterms.split(" ")]); // name or path
+      const nameCov = avg(nameWords); // in the name itself
+      const nameHit = nameCov >= 0.999 ? 1 : 0.6 * nameCov;
       const kindBoost = r.kind === "file" ? 0.1 : r.kind === "class" || r.kind === "component" || r.kind === "route" ? 0.4 : 0.2;
       const score = coverage * 3 + nameHit * 2 + (r.exported ? 0.5 : 0) + kindBoost - r.rank * 0.05;
       return { ...r, score };

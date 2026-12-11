@@ -5,7 +5,12 @@ import { Glossary, type GlossaryEntry } from "./glossary.js";
 import type { ParseCache } from "./cache.js";
 import { indexPath, indexRepo, repoKey, repoRoot, type IndexReport } from "./indexer.js";
 import type { FeatureSketch, Labeler } from "./labeler.js";
-import { foldAccents } from "./names.js";
+import { foldAccents, queryWords, splitIdentifier } from "./names.js";
+
+/** Vietnamese words typed without accents that never name code. */
+const VI_FILLER = new Set(
+  "va voi cua cho cac nhung duoc moi nay do khi de trong ra len vao lai thi la co khong mot hai nao gi dang da se".split(" "),
+);
 import { CodeIndex, type SymbolHit, type SymbolRow } from "./store.js";
 
 export interface FeatureRow {
@@ -106,29 +111,66 @@ export class CodeService {
     return this.refreshing;
   }
 
-  /** Code words the glossary and feature aliases add for a query. */
-  expand(query: string): { expansions: string[]; features: FeatureRow[]; glossary: GlossaryEntry[] } {
-    const glossary = this.glossary.matches(query);
-    const folded = ` ${foldAccents(query).replace(/[^\p{L}\p{N}]+/gu, " ")} `;
-    const features = this.features().filter((f) =>
-      // aliases only: the English name is made of code words the search already matches
-      f.aliases.some((a) => {
-        const k = foldAccents(a).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-        return k.length > 1 && folded.includes(` ${k} `);
-      }),
-    );
-    const expansions = [...glossary.flatMap((g) => g.code), ...features.map((f) => f.key.replaceAll("-", " "))];
-    return { expansions: [...new Set(expansions)], features, glossary };
+  /**
+   * Translate a request into code words. Phrases found in the glossary or in
+   * feature aliases become terms (with their alternatives); the remaining
+   * words are kept when they could be code words (English, identifiers) and
+   * dropped when they are Vietnamese (accented, or common filler words).
+   */
+  expand(query: string): { terms: string[][][]; features: FeatureRow[]; glossary: GlossaryEntry[] } {
+    const fold = (t: string) => foldAccents(t).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const original = query.split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
+    const tokens = original.map((t) => fold(t));
+    type Phrase = { words: string[]; alts: string[][]; entry?: GlossaryEntry; feature?: FeatureRow };
+    const phrases: Phrase[] = [];
+    for (const e of this.glossary.all()) {
+      phrases.push({ words: fold(e.term).split(" "), alts: e.code.map((c) => queryWords(c)), entry: e });
+    }
+    const features = this.features();
+    for (const f of features) {
+      for (const a of f.aliases) {
+        const words = fold(a).split(" ").filter(Boolean);
+        if (words.join("").length > 1) phrases.push({ words, alts: [f.key.split("-")], feature: f });
+      }
+    }
+    phrases.sort((x, y) => y.words.length - x.words.length); // longest phrase first
+
+    const terms: string[][][] = [];
+    const usedGlossary: GlossaryEntry[] = [];
+    const usedFeatures = new Map<number, FeatureRow>();
+    for (let i = 0; i < tokens.length; ) {
+      const hit = phrases.find((p) => p.words.every((w, k) => tokens[i + k] === w));
+      if (hit) {
+        // the same phrase may be in the glossary and an alias: one term, all alternatives
+        const same = phrases.filter((p) => p.words.join(" ") === hit.words.join(" "));
+        terms.push(same.flatMap((p) => p.alts));
+        for (const p of same) {
+          if (p.entry) usedGlossary.push(p.entry);
+          if (p.feature) usedFeatures.set(p.feature.id, p.feature);
+        }
+        i += hit.words.length;
+        continue;
+      }
+      const raw = original[i]!;
+      const vietnamese = /[^\p{ASCII}]/u.test(raw) || VI_FILLER.has(tokens[i]!);
+      if (!vietnamese) {
+        const words = splitIdentifier(raw);
+        if (words.length) terms.push([words]);
+      }
+      i++;
+    }
+    return { terms, features: [...usedFeatures.values()], glossary: usedGlossary };
   }
 
   /**
    * Find code by words. Vietnamese or product words are translated through
    * the glossary and feature aliases; hits inside a matching feature rank higher.
    */
-  whereIs(query: string, opts: { limit?: number; kinds?: SymbolKind[]; includeTests?: boolean; expansions?: string[] } = {}): SymbolHit[] {
-    const { expansions, features } = this.expand(query);
+  whereIs(query: string, opts: { limit?: number; kinds?: SymbolKind[]; includeTests?: boolean } = {}): SymbolHit[] {
+    const { terms, features } = this.expand(query);
     const limit = opts.limit ?? 20;
-    const hits = this.index.whereIs(query, { ...opts, limit: limit * 2, expansions: [...(opts.expansions ?? []), ...expansions] });
+    if (!terms.length) return [];
+    const hits = this.index.whereIs(query, { ...opts, limit: limit * 2, terms });
     if (features.length) {
       const inFeature = new Set(
         (

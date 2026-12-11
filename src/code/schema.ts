@@ -74,6 +74,11 @@ export const CODE_MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_feature_files_file ON feature_files(file_id);
   `,
+  // 3: indexes for foreign keys: without them, deleting a file's symbols scanned every edge
+  `
+  CREATE INDEX IF NOT EXISTS idx_symbols_parent ON symbols(parent_id);
+  CREATE INDEX IF NOT EXISTS idx_edges_from_symbol ON edges(from_symbol_id);
+  `,
 ];
 
 export function migrateCode(db: DatabaseSync): number {

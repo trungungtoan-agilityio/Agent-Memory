@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node
 import { basename, join, relative, sep } from "node:path";
 import { homeDir } from "../config.js";
 import type { ParseCache } from "./cache.js";
-import { extract, isTestPath, type Extraction } from "./extract.js";
+import { EXTRACT_VERSION, extract, isTestPath, type Extraction } from "./extract.js";
 import { languageFor, parserFor } from "./languages.js";
 import { CodeIndex } from "./store.js";
 import { git } from "./git.js";
@@ -100,7 +100,9 @@ export async function indexRepo(
   if (files.length > maxFiles) {
     throw new Error(`${root} has ${files.length} source files, more than codeMap.maxFiles (${maxFiles}); not indexed`);
   }
-  const known = index.fileHashes();
+  // a newer extractor sees more: parse everything again once
+  const sameExtractor = index.getMeta("extract_version") === String(EXTRACT_VERSION);
+  const known = sameExtractor ? index.fileHashes() : new Map<string, string>();
   const seen = new Set<string>();
   let parsed = 0;
   let skipped = 0;
@@ -165,7 +167,7 @@ export async function indexRepo(
   }
 
   let removed = 0;
-  for (const path of known.keys()) {
+  for (const path of index.fileHashes().keys()) {
     if (!seen.has(path)) {
       index.removeFile(path);
       removed++;
@@ -173,6 +175,7 @@ export async function indexRepo(
   }
 
   const { resolved, total } = parsed || removed ? await index.resolve(readPathAliases(root)) : { resolved: -1, total: -1 };
+  index.setMeta("extract_version", String(EXTRACT_VERSION));
   index.setMeta("root", root);
   index.setMeta("indexed_at", String(Date.now()));
   const head = git(root, ["rev-parse", "HEAD"])?.trim();

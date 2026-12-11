@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { existsSync, mkdirSync } from "node:fs";
 import { homeDir } from "../config.js";
-import type { Extraction } from "./extract.js";
+import { EXTRACT_VERSION, type Extraction } from "./extract.js";
 
 /**
  * Parse results keyed by file content (sha1 + language), shared by every
@@ -18,7 +18,7 @@ export class ParseCache {
   misses = 0;
 
   /** Bump when extract() output changes, so stale entries are ignored. */
-  static readonly VERSION = 1;
+  static readonly VERSION = EXTRACT_VERSION;
 
   constructor(path = ParseCache.defaultPath()) {
     this.db = new DatabaseSync(path);
