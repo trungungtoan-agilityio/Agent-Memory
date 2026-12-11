@@ -18,7 +18,7 @@ export const SettingsSchema = z.object({
   /** Tools whose calls are never recorded. A trailing `*` matches a prefix. */
   skipTools: z
     .array(z.string())
-    .default(["TodoWrite", "ListMcpResourcesTool", "mcp__recall-mem__*", "mcp__plugin_recall-mem*"]),
+    .default(["TodoWrite", "ListMcpResourcesTool", "mcp__agent-memory__*", "mcp__plugin_agent-memory*"]),
   /** What a new session is given. */
   context: z
     .object({
@@ -34,11 +34,11 @@ export const SettingsSchema = z.object({
   guard: z
     .object({
       /** off: no checks; warn: tell Claude; block-once: refuse the first time so Claude looks first. */
-      mode: z.enum(["off", "warn", "block-once"]).default("warn"),
+      mode: z.enum(["off", "warn", "block-once"]).default("block-once"),
       /** Warn when a changed symbol is used from at least this many other files. */
       impactFiles: z.number().int().min(1).default(3),
     })
-    .default({ mode: "warn", impactFiles: 3 }),
+    .default({ mode: "block-once", impactFiles: 3 }),
   /** Code map: feature names and glossary. */
   codeMap: z
     .object({
@@ -56,7 +56,7 @@ export type Settings = z.infer<typeof SettingsSchema>;
 
 /** Folder that holds the database, settings and the worker's pid/log files. */
 export function homeDir(): string {
-  return process.env.RECALL_MEM_HOME ?? join(homedir(), ".recall-mem");
+  return process.env.AGENT_MEMORY_HOME ?? join(homedir(), ".agent-memory");
 }
 
 export function ensureHome(dir = homeDir()): string {
@@ -65,7 +65,7 @@ export function ensureHome(dir = homeDir()): string {
 }
 
 export function dbPath(dir = homeDir()): string {
-  return join(dir, "recall-mem.db");
+  return join(dir, "agent-memory.db");
 }
 
 export function loadSettings(dir = homeDir()): Settings {
@@ -75,11 +75,11 @@ export function loadSettings(dir = homeDir()): Settings {
     try {
       raw = JSON.parse(readFileSync(file, "utf8"));
     } catch (err) {
-      throw new Error(`recall-mem: ${file} is not valid JSON: ${(err as Error).message}`, { cause: err });
+      throw new Error(`agent-memory: ${file} is not valid JSON: ${(err as Error).message}`, { cause: err });
     }
   }
   const settings = SettingsSchema.parse(raw);
-  const envPort = process.env.RECALL_MEM_PORT;
+  const envPort = process.env.AGENT_MEMORY_PORT;
   if (envPort) settings.port = Number(envPort);
   return settings;
 }

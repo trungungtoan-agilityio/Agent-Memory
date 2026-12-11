@@ -22,25 +22,25 @@ async function lib() {
 }
 const HEAVY = new Set(["context", "search", "index", "where", "info", "impact", "map", "feature", "glossary"]);
 
-const USAGE = `recall-mem — persistent memory for Claude Code
+const USAGE = `agent-memory — persistent memory for Claude Code
 
 Usage:
-  recall-mem worker                 run the worker in the foreground
-  recall-mem start | stop | status  manage the background worker
-  recall-mem hook <event>           hook entry (${Object.keys(HOOK_EVENTS).join(", ")}); reads JSON on stdin
-  recall-mem mcp                    run the MCP server on stdio
-  recall-mem context [cwd]          print the context a new session would get
-  recall-mem search <words…>        search observations of the current project
-  recall-mem index [path]           index the code of a working tree (only changed files)
-  recall-mem where <words…>         find where code lives in the current working tree
-  recall-mem info <name>            a symbol: definition, members, uses, used by
-  recall-mem impact <name|path>     what a change to this can break, and tests to run
-  recall-mem history [feature|decision|bug] [words…]   features, decisions and bugs of this repository
-  recall-mem sync                   read new commits of the default branch (merged features, fixed bugs)
-  recall-mem export [dir]           write FEATURES.md, DECISIONS.md, BUGS.md (default: <repo>/.agentmem/history)
-  recall-mem map [--label] [--all]  list features; --label names them with Claude (+ glossary)
-  recall-mem feature <words…>       the feature these words are about (Vietnamese works)
-  recall-mem glossary [term = code words, …]   list or add glossary entries
+  agent-memory worker                 run the worker in the foreground
+  agent-memory start | stop | status  manage the background worker
+  agent-memory hook <event>           hook entry (${Object.keys(HOOK_EVENTS).join(", ")}); reads JSON on stdin
+  agent-memory mcp                    run the MCP server on stdio
+  agent-memory context [cwd]          print the context a new session would get
+  agent-memory search <words…>        search observations of the current project
+  agent-memory index [path]           index the code of a working tree (only changed files)
+  agent-memory where <words…>         find where code lives in the current working tree
+  agent-memory info <name>            a symbol: definition, members, uses, used by
+  agent-memory impact <name|path>     what a change to this can break, and tests to run
+  agent-memory history [feature|decision|bug] [words…]   features, decisions and bugs of this repository
+  agent-memory sync                   read new commits of the default branch (merged features, fixed bugs)
+  agent-memory export [dir]           write FEATURES.md, DECISIONS.md, BUGS.md (default: <repo>/.agentmem/history)
+  agent-memory map [--label] [--all]  list features; --label names them with Claude (+ glossary)
+  agent-memory feature <words…>       the feature these words are about (Vietnamese works)
+  agent-memory glossary [term = code words, …]   list or add glossary entries
 `;
 
 const logger: Logger = {
@@ -175,7 +175,7 @@ async function main(argv: string[]): Promise<void> {
       const cwd = process.cwd();
       let local: CodeService | null = null;
       const callCode: CodeToolCaller = async (name, args) => {
-        if (process.env.RECALL_MEM_LOCAL_CODE !== "1" && (await ensureWorkerUp(settings))) {
+        if (process.env.AGENT_MEMORY_LOCAL_CODE !== "1" && (await ensureWorkerUp(settings))) {
           try {
             const res = await fetch(`${workerUrl(settings)}/code/tool`, {
               method: "POST",
@@ -298,6 +298,6 @@ async function main(argv: string[]): Promise<void> {
 }
 
 main(process.argv.slice(2)).catch((err: Error) => {
-  console.error(`recall-mem: ${err.message}`);
+  console.error(`agent-memory: ${err.message}`);
   process.exit(1);
 });

@@ -11,9 +11,9 @@ async function connect() {
     draft({ title: "Chose SQLite over Postgres", type: "decision", concepts: ["db"] }),
     draft({ title: "Fixed flaky test", type: "bugfix" }),
   ]);
-  process.env.RECALL_MEM_PROJECT = "proj";
+  process.env.AGENT_MEMORY_PROJECT = "proj";
   const server = createMcpServer(store, "/proj");
-  delete process.env.RECALL_MEM_PROJECT;
+  delete process.env.AGENT_MEMORY_PROJECT;
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0" });
   await Promise.all([server.connect(a), client.connect(b)]);

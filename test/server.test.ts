@@ -46,6 +46,6 @@ describe("worker HTTP", () => {
   it("serves the viewer", async () => {
     const res = await fetch(`${base}/`);
     expect(res.headers.get("content-type")).toContain("text/html");
-    expect(await res.text()).toContain("recall-mem");
+    expect(await res.text()).toContain("agent-memory");
   });
 });

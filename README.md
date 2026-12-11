@@ -1,6 +1,6 @@
-# recall-mem
+# agent-memory
 
-Persistent memory for [Claude Code](https://code.claude.com). recall-mem records what happens in each session, compresses it with Claude into short, searchable **observations** and **session summaries**, and brings the relevant ones back when a new session starts.
+Persistent memory for [Claude Code](https://code.claude.com). agent-memory records what happens in each session, compresses it with Claude into short, searchable **observations** and **session summaries**, and brings the relevant ones back when a new session starts.
 
 ```
 Claude Code ──hooks──▶ worker (127.0.0.1) ──▶ SQLite + FTS5 ◀── MCP tools (search, timeline, …)
@@ -34,13 +34,13 @@ Besides observations, the compressor keeps **items** for each repository (identi
 - Each item has **steps** (status changes and notes with session, branch and commit), and the **code-map feature** its files belong to.
 - Claude's own words are read from the session transcript at every **Stop** (end of a turn), so reasons and decisions discussed in chat are kept, not only tool calls.
 - Observations carry the **branch and commit** they were made on.
-- **Git sync** (at session start, or `recall-mem sync`): new commits of the default branch are stored; a merge or squash commit that names a branch marks that branch's features *merged* and its bugs *fixed*.
+- **Git sync** (at session start, or `agent-memory sync`): new commits of the default branch are stored; a merge or squash commit that names a branch marks that branch's features *merged* and its bugs *fixed*.
 - MCP `history` (filter by kind, status, feature, words); `find_feature` also shows the history of the features it finds.
-- `recall-mem export [dir]` writes FEATURES.md, DECISIONS.md and BUGS.md (default `.agentmem/history/`) to commit for the team.
+- `agent-memory export [dir]` writes FEATURES.md, DECISIONS.md and BUGS.md (default `.agentmem/history/`) to commit for the team.
 
 ## Code map (index)
 
-recall-mem also keeps an index of the code itself, so Claude can find existing code instead of grepping file by file (and rewriting what already exists).
+agent-memory also keeps an index of the code itself, so Claude can find existing code instead of grepping file by file (and rewriting what already exists).
 
 - Parses TypeScript, TSX and JavaScript with tree-sitter (WASM, no native build).
 - Records functions, classes, methods, components, types, routes (Express-style and Nest decorators), event emit/listen by name, tests, imports, calls, `new` and JSX renders.
@@ -54,25 +54,25 @@ node dist/cli.js where receipt pay  # find code
 node dist/cli.js info ReceiptService
 ```
 
-Indexes live in `~/.recall-mem/code/`, one per working tree.
+Indexes live in `~/.agent-memory/code/`, one per working tree.
 
 ### Many sessions, worktrees and branches at once
 
-- **One shared worker** holds the code index of every working tree on the machine. MCP servers (one per Claude Code window) only forward code-tool calls to it and stay small; without a worker they fall back to indexing in-process (`RECALL_MEM_LOCAL_CODE=1` forces this).
-- **Parse cache by file content** (`~/.recall-mem/code/parse-cache.db`): worktrees and branches of one repository share most files, so the second worktree indexes almost without parsing.
+- **One shared worker** holds the code index of every working tree on the machine. MCP servers (one per Claude Code window) only forward code-tool calls to it and stay small; without a worker they fall back to indexing in-process (`AGENT_MEMORY_LOCAL_CODE=1` forces this).
+- **Parse cache by file content** (`~/.agent-memory/code/parse-cache.db`): worktrees and branches of one repository share most files, so the second worktree indexes almost without parsing.
 - **File watching**: a save or `git checkout` marks the tree dirty and it is re-indexed ~1.5 s later. Indexing yields to the worker between files, so hooks are answered while it runs.
 - Only **git working trees** are indexed (never a home or temp folder), and at most `codeMap.maxFiles` (default 50,000) source files.
 - **Who works where**: every Edit/Write is recorded per session with its branch and worktree. Before an edit, the PreToolUse check also warns when another active session (another window, worktree or branch of the same clone) edited or claimed the same file in the last 2 hours. MCP `claim` (files, or a folder ending in `/`, with a note) and `who_is_working`. Claims end with the session.
 
 ### Impact and checks before editing
 
-- MCP `impact`: before changing a function, class, component or file, everything that can break: direct and indirect callers, importers, UI that renders it, routes it handles, the other side of the events it emits or listens to, and the tests to run. CLI: `recall-mem impact <name|path>`.
+- MCP `impact`: before changing a function, class, component or file, everything that can break: direct and indirect callers, importers, UI that renders it, routes it handles, the other side of the events it emits or listens to, and the tests to run. CLI: `agent-memory impact <name|path>`.
 - MCP `similar_code`: before writing something new, existing definitions with nearly the same name words.
-- A **PreToolUse** hook on Edit/MultiEdit/Write checks each edit: it warns when the changed symbol is used from `guard.impactFiles` (default 3) or more other files, handles a route, or emits/listens to events others use, and when a new definition looks like existing code. `guard.mode`: `warn` (default, tells Claude), `block-once` (refuses the first time so Claude looks, lets the same edit through after), or `off`.
+- A **PreToolUse** hook on Edit/MultiEdit/Write checks each edit: it warns when the changed symbol is used from `guard.impactFiles` (default 3) or more other files, handles a route, or emits/listens to events others use, and when a new definition looks like existing code. `guard.mode`: `block-once` (default: refuses the first time so Claude looks at the impact or the similar code, then lets the same edit through), `warn` (only tells Claude), or `off`.
 
 ### Features and the glossary (Vietnamese / product words)
 
-Files are grouped into **features** from their folders and file names (`src/receipts/*`, `ReceiptForm.tsx`, `useReceipt.ts` → *receipt*). `recall-mem map --label` asks Claude to name each feature and give the words the team uses for it (`aliasLanguage`, default Vietnamese), and to propose **glossary** entries such as `phiếu thu: receipt`.
+Files are grouped into **features** from their folders and file names (`src/receipts/*`, `ReceiptForm.tsx`, `useReceipt.ts` → *receipt*). `agent-memory map --label` asks Claude to name each feature and give the words the team uses for it (`aliasLanguage`, default Vietnamese), and to propose **glossary** entries such as `phiếu thu: receipt`.
 
 - Searches translate those words: `where_is "tạo phiếu thu"` finds `ReceiptService.createReceipt`.
 - MCP: `find_feature` (files, entry points, tests, events of the feature a request is about), `feature_map`, `glossary` (look up / add).
@@ -93,10 +93,10 @@ node dist/cli.js glossary "phiếu thu = receipt, payment receipt"
 ## Install as a Claude Code plugin
 
 ```bash
-git clone <this repo> recall-mem && cd recall-mem
+git clone <this repo> agent-memory && cd agent-memory
 npm ci && npm run build
 claude plugin marketplace add "$PWD"
-claude plugin install recall-mem@recall-mem
+claude plugin install agent-memory@agent-memory
 ```
 
 The worker starts on its own the first time a hook runs. You can also manage it by hand:
@@ -113,7 +113,7 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
 
 ## Settings
 
-`~/.recall-mem/settings.json` (every field optional):
+`~/.agent-memory/settings.json` (every field optional):
 
 ```json
 {
@@ -122,10 +122,10 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
   "effort": "low",
   "batchSize": 10,
   "maxToolChars": 6000,
-  "skipTools": ["TodoWrite", "ListMcpResourcesTool", "mcp__recall-mem__*"],
+  "skipTools": ["TodoWrite", "ListMcpResourcesTool", "mcp__agent-memory__*"],
   "context": { "summaries": 5, "observations": 30, "tokenBudget": 4000 },
   "maxAttempts": 3,
-  "guard": { "mode": "warn", "impactFiles": 3 },
+  "guard": { "mode": "block-once", "impactFiles": 3 },
   "codeMap": { "aliasLanguage": "Vietnamese", "contextTokens": 1200 }
 }
 ```
@@ -133,13 +133,13 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
 - `model` / `effort`: the compression model. `effort: "low"` keeps it cheap; for a cheaper model set e.g. `"model": "claude-haiku-5-5"`.
 - Requests use server-side refusal fallbacks (`fallbacks: "default"`), so a declined batch is retried on a fallback model inside the same call.
 
-Environment: `RECALL_MEM_HOME` (data folder, default `~/.recall-mem`), `RECALL_MEM_PORT`, `RECALL_MEM_PROJECT` (force the project name).
+Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGENT_MEMORY_PORT`, `AGENT_MEMORY_PROJECT` (force the project name).
 
 ## Privacy
 
 - Anything between `<private>` and `</private>` is removed before storage; a prompt that is entirely private is not stored.
 - Tool inputs and outputs are cut to `maxToolChars`.
-- The worker listens on `127.0.0.1` only. Data stays in `~/.recall-mem/recall-mem.db`, except what is sent to the Claude API for compression.
+- The worker listens on `127.0.0.1` only. Data stays in `~/.agent-memory/agent-memory.db`, except what is sent to the Claude API for compression.
 
 ## Development
 

@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "recall-mem": {
+    "agent-memory": {
       "command": "node",
       "args": ["--no-warnings", "${CLAUDE_PLUGIN_ROOT}/dist/cli.js", "mcp"]
     }

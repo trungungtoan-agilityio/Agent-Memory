@@ -46,7 +46,7 @@ export function buildContext(
   const observations = store.recentObservations(project, opts.observations);
   if (summaries.length === 0 && observations.length === 0) return "";
 
-  const header = `# Memory for project "${project}" (recall-mem)\nFrom earlier sessions. Use the recall-mem tools (search, timeline, get_observations) to read more.`;
+  const header = `# Memory for project "${project}" (agent-memory)\nFrom earlier sessions. Use the agent-memory tools (search, timeline, get_observations) to read more.`;
   const parts: string[] = [header];
   let used = estimateTokens(header);
   const add = (text: string): boolean => {

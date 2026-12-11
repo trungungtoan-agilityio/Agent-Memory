@@ -25,7 +25,7 @@ function repoWithWorktree() {
   git(root, "init", "-q", "-b", "main");
   git(root, "add", "-A");
   git(root, "commit", "-qm", "init");
-  const wt = join(mkdtempSync(join(tmpdir(), "recall-wt-")), "proj-feature");
+  const wt = join(mkdtempSync(join(tmpdir(), "agentmem-wt-")), "proj-feature");
   git(root, "worktree", "add", "-q", "-b", "feature", wt);
   return { root, wt, home };
 }
@@ -33,7 +33,7 @@ function repoWithWorktree() {
 describe("parse cache", () => {
   it("lets a second working tree index without parsing", async () => {
     const { root, home } = makeProject(SHOP);
-    const copy = join(mkdtempSync(join(tmpdir(), "recall-copy-")), "proj");
+    const copy = join(mkdtempSync(join(tmpdir(), "agentmem-copy-")), "proj");
     cpSync(root, copy, { recursive: true });
     const cache = new ParseCache(ParseCache.defaultPath(home));
     const a = openIndex(root, home);

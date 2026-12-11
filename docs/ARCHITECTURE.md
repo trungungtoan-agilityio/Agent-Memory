@@ -45,7 +45,7 @@ Add a migration by appending to `MIGRATIONS` in `src/db/schema.ts`; never edit a
 
 ## Project identity
 
-A session's project is the name of the nearest folder holding `.git`, else the folder's own name (`src/project.ts`). `RECALL_MEM_PROJECT` overrides it.
+A session's project is the name of the nearest folder holding `.git`, else the folder's own name (`src/project.ts`). `AGENT_MEMORY_PROJECT` overrides it.
 
 ## Extension points
 

@@ -1,9 +1,9 @@
 {
-  "name": "recall-mem",
-  "owner": { "name": "recall-mem" },
+  "name": "agent-memory",
+  "owner": { "name": "agent-memory" },
   "plugins": [
     {
-      "name": "recall-mem",
+      "name": "agent-memory",
       "source": "./",
       "description": "Persistent memory for Claude Code."
     }

@@ -26,7 +26,7 @@ describe("ingest + processor", () => {
   it("skips configured tools", () => {
     const { store, ingest } = setup();
     expect(ingest.tool(tool("TodoWrite")).queued).toBe(false);
-    expect(ingest.tool(tool("mcp__recall-mem__search")).queued).toBe(false);
+    expect(ingest.tool(tool("mcp__agent-memory__search")).queued).toBe(false);
     expect(ingest.tool(tool("Edit")).queued).toBe(true);
     expect(store.countPending()).toBe(1);
   });

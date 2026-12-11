@@ -1,5 +1,5 @@
 {
-  "name": "recall-mem",
+  "name": "agent-memory",
   "version": "0.1.0",
   "description": "Persistent memory for Claude Code: capture sessions with hooks, compress them with Claude, bring them back in new sessions.",
   "main": "dist/index.js",
@@ -31,7 +31,7 @@
   },
   "type": "module",
   "bin": {
-    "recall-mem": "dist/cli.js"
+    "agent-memory": "dist/cli.js"
   },
   "engines": {
     "node": ">=22.13"

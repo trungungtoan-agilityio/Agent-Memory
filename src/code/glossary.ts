@@ -8,7 +8,7 @@ import { foldAccents } from "./names.js";
  * anyone can edit:
  *
  *   - `<repo>/.agentmem/glossary.yml` when it exists (shared with the team), else
- *   - next to the personal index (`~/.recall-mem/code/<repo>.glossary.yml`).
+ *   - next to the personal index (`~/.agent-memory/code/<repo>.glossary.yml`).
  *
  * Format: one `term: code words, more words` per line; `#` starts a comment.
  */
@@ -78,7 +78,7 @@ export class Glossary {
     const body = this.all()
       .map((e) => `${e.term}: ${e.code.join(", ")}`)
       .join("\n");
-    writeFileSync(this.file, `# recall-mem glossary — words people use: words in the code\n${body}\n`);
+    writeFileSync(this.file, `# agent-memory glossary — words people use: words in the code\n${body}\n`);
   }
 
   /** Entries whose term appears in the text (accents and case ignored, whole words). */

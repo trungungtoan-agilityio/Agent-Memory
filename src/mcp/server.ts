@@ -61,7 +61,7 @@ function formatWork(rows: WorkTouch[], self: string | undefined, now = Date.now(
 }
 
 export function createMcpServer(store: Store, defaultCwd = process.cwd(), opts: McpOptions = {}): McpServer {
-  const server = new McpServer({ name: "recall-mem", version: "0.1.0" });
+  const server = new McpServer({ name: "agent-memory", version: "0.1.0" });
   const defaultProject = projectFor(defaultCwd);
 
   server.registerTool(
@@ -201,7 +201,7 @@ export function createMcpServer(store: Store, defaultCwd = process.cwd(), opts: 
     },
     ({ paths, note, release }) => {
       const { repo, session } = place();
-      if (!session) return text("This session is not known yet (no hook event received); claims need the recall-mem hooks.");
+      if (!session) return text("This session is not known yet (no hook event received); claims need the agent-memory hooks.");
       const clean = paths.map((p) => p.replace(/^\.\//, ""));
       if (release) {
         const n = clean.reduce((acc, p) => acc + store.release(session, repo, p), 0);
