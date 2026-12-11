@@ -35,6 +35,9 @@ Usage:
   recall-mem where <words…>         find where code lives in the current working tree
   recall-mem info <name>            a symbol: definition, members, uses, used by
   recall-mem impact <name|path>     what a change to this can break, and tests to run
+  recall-mem history [feature|decision|bug] [words…]   features, decisions and bugs of this repository
+  recall-mem sync                   read new commits of the default branch (merged features, fixed bugs)
+  recall-mem export [dir]           write FEATURES.md, DECISIONS.md, BUGS.md (default: <repo>/.agentmem/history)
   recall-mem map [--label] [--all]  list features; --label names them with Claude (+ glossary)
   recall-mem feature <words…>       the feature these words are about (Vietnamese works)
   recall-mem glossary [term = code words, …]   list or add glossary entries
@@ -52,16 +55,19 @@ async function openStore(): Promise<Store> {
 }
 
 async function runWorker(): Promise<void> {
-  const [{ ClaudeCompressor }, { CodeRegistry }, { Processor }, { createWorker }] = await Promise.all([
+  const [{ ClaudeCompressor }, { CodeRegistry }, { Processor }, { createWorker }, git, { History, formatItems }, { syncRepo }] = await Promise.all([
     import("./compress/compressor.js"),
     import("./code/registry.js"),
     import("./worker/processor.js"),
     import("./worker/server.js"),
+    import("./code/git.js"),
+    import("./history/history.js"),
+    import("./history/git-sync.js"),
   ]);
   const settings = loadSettings();
   const home = ensureHome();
   const store = await openStore();
-  const processor = new Processor(store, new ClaudeCompressor(settings), settings, logger);
+
   const registry = new CodeRegistry({ watch: true, maxFiles: settings.codeMap.maxFiles, onError: (m) => logger.error(m) });
   const codeFor = (cwd: string): CodeService | null => {
     try {
@@ -76,7 +82,36 @@ async function runWorker(): Promise<void> {
       return null;
     }
   };
-  const server = createWorker(store, processor, settings, codeFor);
+  const processor = new Processor(store, new ClaudeCompressor(settings), settings, logger, {
+    place: (s) => (s.root && s.repo_id ? { repoId: s.repo_id, root: s.root, branch: git.currentBranch(s.root), commit: git.headCommit(s.root) } : null),
+    featureOf: (root, files) => registry.get(root)?.featureOf(files) ?? null,
+  });
+  const history = new History(store.db);
+  const lastSync = new Map<string, number>();
+  const server = createWorker(store, processor, settings, codeFor, {
+    // new commits of the default branch: merged features and fixed bugs
+    onSessionStart: (cwd) => {
+      const root = git.gitTopLevel(cwd);
+      if (!root || Date.now() - (lastSync.get(root) ?? 0) < 5 * 60_000) return;
+      lastSync.set(root, Date.now());
+      setImmediate(() => {
+        try {
+          const r = syncRepo(history, root);
+          if (r.added) logger.info(`git sync ${root}: ${r.added} commits, ${r.merged} items merged/fixed`);
+        } catch (err) {
+          logger.error(`git sync ${root}: ${(err as Error).message}`);
+        }
+      });
+    },
+    history: (code, keys) =>
+      keys
+        .map((k) => {
+          const items = history.list({ repoId: git.repoId(code.root), feature: k, limit: 8 });
+          return items.length ? formatItems(items) : "";
+        })
+        .filter(Boolean)
+        .join("\n\n"),
+  });
   const pidFile = join(home, "worker.pid");
 
   server.on("error", (err: NodeJS.ErrnoException) => {
@@ -227,6 +262,34 @@ async function main(argv: string[]): Promise<void> {
       console.log(code.glossary.all().map((e) => `${e.term}: ${e.code.join(", ")}`).join("\n") || "(empty)");
       console.error(`file: ${code.glossary.file}`);
       return code.close();
+    }
+    case "history":
+    case "sync":
+    case "export": {
+      const [{ History, formatItems, exportMarkdown, ITEM_KINDS }, { syncRepo }, git] = await Promise.all([
+        import("./history/history.js"),
+        import("./history/git-sync.js"),
+        import("./code/git.js"),
+      ]);
+      const root = git.gitTopLevel(process.cwd());
+      if (!root) throw new Error("not inside a git working tree");
+      const store = await openStore();
+      const history = new History(store.db);
+      const id = git.repoId(root);
+      if (cmd === "sync") {
+        const r = syncRepo(history, root);
+        console.log(`${r.added} new commits, ${r.merged} items marked merged/fixed`);
+      } else if (cmd === "export") {
+        const dir = rest[0] ?? join(root, ".agentmem", "history");
+        const { mkdirSync } = await import("node:fs");
+        mkdirSync(dir, { recursive: true });
+        for (const [name, body] of Object.entries(exportMarkdown(history, id))) writeFileSync(join(dir, name), body);
+        console.log(`wrote FEATURES.md, DECISIONS.md, BUGS.md to ${dir}`);
+      } else {
+        const kind = (ITEM_KINDS as readonly string[]).includes(rest[0] ?? "") ? (rest.shift() as (typeof ITEM_KINDS)[number]) : undefined;
+        console.log(formatItems(history.list({ repoId: id, kind, query: rest.join(" ") || undefined }), history, true));
+      }
+      return store.close();
     }
     default:
       process.stdout.write(USAGE);

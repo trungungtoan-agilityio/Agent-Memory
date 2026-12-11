@@ -15,7 +15,12 @@ type Args = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
 
-export async function runCodeTool(code: CodeService, name: string, args: Args): Promise<string> {
+export interface ToolExtras {
+  /** History (features, decisions, bugs) of these code-map features, as text. */
+  history?: (code: CodeService, featureKeys: string[]) => string;
+}
+
+export async function runCodeTool(code: CodeService, name: string, args: Args, extras: ToolExtras = {}): Promise<string> {
   if (name !== "glossary") await code.ensureFresh();
   switch (name as CodeToolName) {
     case "where_is":
@@ -28,8 +33,12 @@ export async function runCodeTool(code: CodeService, name: string, args: Args): 
       );
     case "symbol_info":
       return formatInfo(code.info(str(args.name)));
-    case "find_feature":
-      return formatFeatures(code.findFeature(str(args.query), num(args.limit, 3)));
+    case "find_feature": {
+      const found = code.findFeature(str(args.query), num(args.limit, 3));
+      const text = formatFeatures(found);
+      const past = found.length && extras.history ? extras.history(code, found.map((f) => f.feature.key)) : "";
+      return past ? `${text}\n\n# History of these features\n${past}` : text;
+    }
     case "feature_map":
       return code.featureMap(4000) || "No features yet.";
     case "glossary": {

@@ -27,7 +27,7 @@ describe("MCP server", () => {
     const { client } = await connect();
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual([
-      "claim", "feature_map", "find_feature", "get_observations", "glossary", "impact", "recent_sessions", "search", "similar_code",
+      "claim", "feature_map", "find_feature", "get_observations", "glossary", "history", "impact", "recent_sessions", "search", "similar_code",
       "symbol_info", "timeline", "where_is", "who_is_working",
     ]);
   });

@@ -110,6 +110,70 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_touches_repo ON file_touches(repo, path);
   `,
+  // 3: history: features, decisions and bugs with their steps; git context; commits
+  `
+  ALTER TABLE sessions ADD COLUMN repo_id TEXT;                 -- remote URL (or local repo key)
+  ALTER TABLE sessions ADD COLUMN transcript_offset INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE observations ADD COLUMN branch TEXT;
+  ALTER TABLE observations ADD COLUMN commit_sha TEXT;
+
+  CREATE TABLE items (
+    id          INTEGER PRIMARY KEY,
+    repo_id     TEXT NOT NULL,
+    kind        TEXT NOT NULL,              -- feature | decision | bug
+    title       TEXT NOT NULL,
+    status      TEXT NOT NULL,              -- feature: in_progress|in_review|merged|abandoned; decision: accepted|superseded; bug: open|fixing|fixed|wontfix
+    feature     TEXT,                       -- code-map feature key it belongs to
+    summary     TEXT NOT NULL DEFAULT '',
+    details     TEXT NOT NULL DEFAULT '{}', -- JSON: context/decision/reasons/alternatives or symptom/cause/fix/test
+    files       TEXT NOT NULL DEFAULT '[]',
+    branch      TEXT,
+    commits     TEXT NOT NULL DEFAULT '[]',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+  );
+  CREATE INDEX idx_items_repo ON items(repo_id, kind, status);
+  CREATE INDEX idx_items_feature ON items(repo_id, feature);
+  CREATE VIRTUAL TABLE items_fts USING fts5(
+    title, summary, details, feature, content='items', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+  );
+  CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+    INSERT INTO items_fts(rowid, title, summary, details, feature) VALUES (new.id, new.title, new.summary, new.details, new.feature);
+  END;
+  CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, title, summary, details, feature) VALUES ('delete', old.id, old.title, old.summary, old.details, old.feature);
+  END;
+  CREATE TRIGGER items_au AFTER UPDATE ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, title, summary, details, feature) VALUES ('delete', old.id, old.title, old.summary, old.details, old.feature);
+    INSERT INTO items_fts(rowid, title, summary, details, feature) VALUES (new.id, new.title, new.summary, new.details, new.feature);
+  END;
+
+  -- Steps of an item: created, status changes, notes, commits.
+  CREATE TABLE item_events (
+    id          INTEGER PRIMARY KEY,
+    item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    at          INTEGER NOT NULL,
+    status      TEXT,
+    note        TEXT NOT NULL DEFAULT '',
+    session_id  TEXT,
+    branch      TEXT,
+    commit_sha  TEXT
+  );
+  CREATE INDEX idx_item_events_item ON item_events(item_id, at);
+
+  CREATE TABLE commits (
+    repo_id     TEXT NOT NULL,
+    sha         TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    author      TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    merged_branch TEXT,                     -- branch a merge/squash commit brought in, when known
+    pr          INTEGER,
+    files       TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (repo_id, sha)
+  );
+  CREATE INDEX idx_commits_branch ON commits(repo_id, merged_branch);
+  `,
 ];
 
 export function migrate(db: DatabaseSync): number {

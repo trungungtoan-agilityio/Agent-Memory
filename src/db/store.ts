@@ -85,10 +85,16 @@ export class Store {
   }
 
   /** Where a session runs: its Claude Code process, working tree and branch. */
-  setSessionPlace(id: string, place: { claudePid?: number | null; root?: string | null; branch?: string | null }): void {
+  setSessionPlace(id: string, place: { claudePid?: number | null; root?: string | null; branch?: string | null; repoId?: string | null }): void {
     this.db
-      .prepare("UPDATE sessions SET claude_pid = COALESCE(?, claude_pid), root = COALESCE(?, root), branch = COALESCE(?, branch) WHERE id = ?")
-      .run(place.claudePid ?? null, place.root ?? null, place.branch ?? null, id);
+      .prepare(
+        "UPDATE sessions SET claude_pid = COALESCE(?, claude_pid), root = COALESCE(?, root), branch = COALESCE(?, branch), repo_id = COALESCE(?, repo_id) WHERE id = ?",
+      )
+      .run(place.claudePid ?? null, place.root ?? null, place.branch ?? null, place.repoId ?? null, id);
+  }
+
+  setTranscriptOffset(id: string, offset: number): void {
+    this.db.prepare("UPDATE sessions SET transcript_offset = ? WHERE id = ?").run(offset, id);
   }
 
   /** The newest active session of a Claude Code process (MCP servers only know the process). */
@@ -205,10 +211,16 @@ export class Store {
 
   // ---- observations -------------------------------------------------------
 
-  addObservations(sessionId: string, project: string, drafts: ObservationDraft[], now = Date.now()): number[] {
+  addObservations(
+    sessionId: string,
+    project: string,
+    drafts: ObservationDraft[],
+    now = Date.now(),
+    git: { branch?: string | null; commit?: string | null } = {},
+  ): number[] {
     const stmt = this.db.prepare(
-      `INSERT INTO observations (session_id, project, type, title, narrative, facts, concepts, files, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO observations (session_id, project, type, title, narrative, facts, concepts, files, created_at, branch, commit_sha)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     return drafts.map((d) =>
       Number(
@@ -222,6 +234,8 @@ export class Store {
           JSON.stringify(d.concepts),
           JSON.stringify(d.files),
           now,
+          git.branch ?? null,
+          git.commit ?? null,
         ).lastInsertRowid,
       ),
     );

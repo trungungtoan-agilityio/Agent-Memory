@@ -18,11 +18,11 @@ const event: RawEvent = {
 
 describe("ClaudeCompressor", () => {
   it("sends model, effort, schema and fallbacks, and returns parsed observations", async () => {
-    const parsed = { observations: [{ type: "change", title: "T", narrative: "N", facts: [], concepts: ["DB"], files: [] }] };
+    const parsed = { observations: [{ type: "change", title: "T", narrative: "N", facts: [], concepts: ["DB"], files: [] }], items: [], updates: [] };
     const { client, calls } = fakeClient({ stop_reason: "end_turn", parsed_output: parsed });
     const c = new ClaudeCompressor({ model: "claude-opus-5-5", effort: "low" }, client);
     const out = await c.observe([], [event]);
-    expect(out[0]?.concepts).toEqual(["db"]);
+    expect(out.observations[0]?.concepts).toEqual(["db"]);
     const p = calls[0]!;
     expect(p.model).toBe("claude-opus-5-5");
     expect(p.fallbacks).toBe("default");
@@ -37,7 +37,7 @@ describe("ClaudeCompressor", () => {
   it("makes no call when there is nothing to compress", async () => {
     const { client, calls } = fakeClient({});
     const c = new ClaudeCompressor({ model: "m", effort: "low" }, client);
-    expect(await c.observe([], [])).toEqual([]);
+    expect(await c.observe([], [])).toEqual({ observations: [], items: [], updates: [] });
     expect(await c.summarize([], [])).toBeNull();
     expect(calls).toHaveLength(0);
   });

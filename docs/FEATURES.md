@@ -21,7 +21,12 @@
 - [x] PR 2: bản đồ feature + từ điển thuật ngữ (tiếng Việt ↔ tên code), `find_feature`, `feature_map`, `glossary`
 - [x] PR 3: impact (nơi dùng chung, event, UI, route, test) + cảnh báo trùng code / chặn một lần trước khi sửa (PreToolUse)
 - [x] PR 4: worker dùng chung cho mọi cửa sổ/worktree, cache parse theo nội dung, theo dõi file, `claim` / `who_is_working`, cảnh báo khi phiên khác đang sửa cùng file
-- [ ] PR 5: lịch sử feature / quyết định / bug gắn vào bản đồ
+- [x] PR 5: lịch sử Feature / Decision / Bug (trạng thái + các bước), đọc transcript, branch & commit, đồng bộ commit đã merge, `history`, `find_feature` kèm lịch sử, `export`
+
+## Cho team (bước tiếp theo)
+
+- [ ] Chuyển glossary + lịch sử sang `.agentmem/` trong repo, gộp khi nhiều người cùng ghi (tránh conflict)
+- [ ] Đọc PR đã merge qua GitHub API (khi merge bằng nút trên web và chưa fetch)
 
 ## Ý tưởng tiếp theo (chưa làm)
 
@@ -29,7 +34,6 @@
 - [ ] Gộp và dọn các observation trùng lặp
 - [ ] Xuất / nhập trí nhớ (JSON)
 - [ ] Xoá trí nhớ theo project hoặc phiên từ trang web
-- [ ] Đọc transcript để lấy câu trả lời của Claude, không chỉ các lần gọi tool
 
 ## Tính năng bạn yêu cầu thêm
 

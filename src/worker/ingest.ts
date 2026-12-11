@@ -6,7 +6,8 @@ import { cleanValue, isFullyPrivate, stripPrivate } from "../privacy.js";
 import { projectFor } from "../project.js";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { checkEdit } from "../code/guard.js";
-import { currentBranch } from "../code/indexer.js";
+import { currentBranch, repoId } from "../code/git.js";
+import { readAssistantText } from "../history/transcript.js";
 import type { CodeService } from "../code/service.js";
 import type { Processor } from "./processor.js";
 
@@ -30,7 +31,8 @@ export const ToolPayload = Base.extend({
   tool_input: z.unknown().optional(),
   tool_response: z.unknown().optional(),
 });
-export const SessionEndPayload = Base;
+export const SessionEndPayload = Base.extend({ transcript_path: z.string().optional() });
+export const StopPayload = SessionEndPayload;
 export const PreToolPayload = Base.extend({ tool_name: z.string(), tool_input: z.record(z.string(), z.unknown()).default({}) });
 
 /** What a PreToolUse hook prints: Claude Code's hookSpecificOutput. */
@@ -49,10 +51,16 @@ export interface Ingest {
   tool(body: unknown): { queued: boolean };
   sessionEnd(body: unknown): { ok: true };
   preTool(body: unknown): { output: PreToolOutput | null };
+  stop(body: unknown): { read: number };
 }
 
 /** What the worker does with each hook event. Pure enough to test without HTTP. */
-export function createIngest(store: Store, processor: Processor, settings: Settings, codeFor?: CodeProvider): Ingest {
+export interface IngestExtras {
+  /** Called at session start: e.g. read new commits of the repository in the background. */
+  onSessionStart?: (cwd: string) => void;
+}
+
+export function createIngest(store: Store, processor: Processor, settings: Settings, codeFor?: CodeProvider, extras: IngestExtras = {}): Ingest {
   const warnedBySession = new Map<string, Set<string>>();
   const placed = new Map<string, number>(); // session → when its place was last recorded
   const session = (id: string, cwd: string, claudePid?: number) => {
@@ -60,7 +68,12 @@ export function createIngest(store: Store, processor: Processor, settings: Setti
     if (Date.now() - (placed.get(id) ?? 0) > 60_000) {
       placed.set(id, Date.now());
       const code = codeFor?.(cwd);
-      store.setSessionPlace(id, { claudePid: claudePid ?? null, root: code?.root ?? null, branch: code ? currentBranch(code.root) : null });
+      store.setSessionPlace(id, {
+        claudePid: claudePid ?? null,
+        root: code?.root ?? null,
+        branch: code ? currentBranch(code.root) : null,
+        repoId: code ? repoId(code.root) : null,
+      });
     }
     return s;
   };
@@ -71,11 +84,21 @@ export function createIngest(store: Store, processor: Processor, settings: Setti
     return rel.startsWith("..") ? null : rel;
   };
   const EDITS = /^(Edit|MultiEdit|Write|NotebookEdit)$/;
+  /** Queue what Claude wrote since the last read of its transcript (its reasons and decisions). */
+  const readTranscript = (sessionId: string, path: string | undefined): number => {
+    if (!path) return 0;
+    const from = store.getSession(sessionId)?.transcript_offset ?? 0;
+    const { texts, offset } = readAssistantText(path, from);
+    for (const t of texts) store.addRawEvent(sessionId, "assistant", "", cleanValue(t, settings.maxToolChars));
+    if (offset !== from) store.setTranscriptOffset(sessionId, offset);
+    return texts.length;
+  };
 
   return {
     sessionStart(body) {
       const p = SessionStartPayload.parse(body);
       const s = session(p.session_id, p.cwd, p._claude_pid);
+      extras.onSessionStart?.(p.cwd);
       const memory = buildContext(store, s.project, settings.context);
       return { context: [memory, codeMapContext(codeFor?.(p.cwd) ?? null, settings)].filter(Boolean).join("\n\n") };
     },
@@ -142,9 +165,19 @@ export function createIngest(store: Store, processor: Processor, settings: Setti
       };
     },
 
+    stop(body) {
+      // End of a turn: collect Claude's words, then compress what is queued.
+      const p = StopPayload.parse(body);
+      session(p.session_id, p.cwd, p._claude_pid);
+      const read = readTranscript(p.session_id, p.transcript_path);
+      if (store.countPending(p.session_id) > 0) void processor.kick();
+      return { read };
+    },
+
     sessionEnd(body) {
       const p = SessionEndPayload.parse(body);
       session(p.session_id, p.cwd);
+      readTranscript(p.session_id, p.transcript_path);
       store.endSession(p.session_id);
       processor.requestSummary(p.session_id);
       void processor.kick();
