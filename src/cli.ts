@@ -38,6 +38,7 @@ Usage:
   agent-memory history [feature|decision|bug] [words…]   features, decisions and bugs of this repository
   agent-memory sync                   read new commits of the default branch (merged features, fixed bugs)
   agent-memory export [dir]           write FEATURES.md, DECISIONS.md, BUGS.md (default: <repo>/.agentmem/docs)
+  agent-memory forget|restore|pin|unpin <observation|item> <id>
   agent-memory team init|sync        share glossary, feature names and history in <repo>/.agentmem (commit it)
   agent-memory map [--label] [--all]  list features; --label names them with Claude (+ glossary)
   agent-memory feature <words…>       the feature these words are about (Vietnamese works)
@@ -69,6 +70,8 @@ async function runWorker(): Promise<void> {
   const settings = loadSettings();
   const home = ensureHome();
   const store = await openStore();
+  const purged = store.purgeForgotten(30);
+  if (purged) logger.info(`purged ${purged} things forgotten more than 30 days ago`);
 
   const registry = new CodeRegistry({ watch: true, maxFiles: settings.codeMap.maxFiles, onError: (m) => logger.error(m) });
   const codeFor = (cwd: string): CodeService | null => {
@@ -302,6 +305,25 @@ async function main(argv: string[]): Promise<void> {
       } else {
         const kind = (ITEM_KINDS as readonly string[]).includes(rest[0] ?? "") ? (rest.shift() as (typeof ITEM_KINDS)[number]) : undefined;
         console.log(formatItems(history.list({ repoId: id, kind, query: rest.join(" ") || undefined }), history, true));
+      }
+      return store.close();
+    }
+    case "forget":
+    case "restore":
+    case "pin":
+    case "unpin": {
+      const kind = rest[0];
+      const id = Number(rest[1]);
+      if ((kind !== "observation" && kind !== "item") || !Number.isInteger(id)) throw new Error(`usage: agent-memory ${cmd} <observation|item> <id>`);
+      const store = await openStore();
+      const ok =
+        cmd === "forget" ? store.forget(kind, id) : cmd === "restore" ? store.restore(kind, id) : store.setPinned(kind, id, cmd === "pin");
+      console.log(ok ? `${cmd}: ${kind} #${id}` : `nothing changed: no such ${kind} #${id}`);
+      if (ok && kind === "item") {
+        const [{ History }, { TeamFiles }, git] = await Promise.all([import("./history/history.js"), import("./history/team.js"), import("./code/git.js")]);
+        const root = git.gitTopLevel(process.cwd());
+        const team = root ? new TeamFiles(root) : null;
+        if (root && team?.enabled()) team.exportFrom(new History(store.db), git.repoId(root), [id]);
       }
       return store.close();
     }

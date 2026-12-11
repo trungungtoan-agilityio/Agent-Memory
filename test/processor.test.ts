@@ -72,7 +72,7 @@ describe("ingest + processor", () => {
     ingest.sessionEnd({ session_id: "s1", cwd: "/tmp/demo" });
     await processor.kick();
     const { context } = ingest.sessionStart({ session_id: "s2", cwd: "/tmp/demo" });
-    expect(context).toContain('project "demo"');
+    expect(context).toContain('Memory for "demo"');
     expect(context).toContain("Used Edit");
   });
 

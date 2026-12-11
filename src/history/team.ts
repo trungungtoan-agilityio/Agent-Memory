@@ -93,8 +93,11 @@ export class TeamFiles {
       same = current === body;
       // never replace a newer version written by someone else; read it in instead (importInto)
       try {
-        const theirs = JSON.parse(current) as { updated_at?: string };
-        if (!same && (Date.parse(theirs.updated_at ?? "") || 0) > Date.parse(item.updated_at)) same = true;
+        const theirs = JSON.parse(current) as { updated_at?: string; version?: number };
+        const tv = Number(theirs.version ?? 1);
+        const ov = Number(item.version ?? 1);
+        const newer = tv > ov || (tv === ov && (Date.parse(theirs.updated_at ?? "") || 0) > Date.parse(item.updated_at));
+        if (!same && newer) same = true;
       } catch {
         /* unreadable (e.g. merge conflict markers): ours replaces it */
       }
@@ -138,7 +141,8 @@ export class TeamFiles {
 
   /** Write these items (by local id), or every item of the repository. */
   exportFrom(history: History, repoId: string, ids?: number[]): number {
-    const items = ids ? ids.map((id) => history.get(id)).filter((i) => i !== undefined) : history.list({ repoId, limit: 100_000 });
+    // forgotten items are written too: that is how a deletion reaches the team
+    const items = ids ? ids.map((id) => history.get(id)).filter((i) => i !== undefined) : history.all(repoId);
     let written = 0;
     for (const it of items) if (this.writeItem(toRecord(history, it))) written++;
     return written;

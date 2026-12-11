@@ -183,6 +183,17 @@ export const MIGRATIONS: string[] = [
   CREATE UNIQUE INDEX idx_items_uid ON items(uid);
   CREATE UNIQUE INDEX idx_item_events_uid ON item_events(uid);
   `,
+  // 5: lifecycle: what was used, what is pinned, soft delete; item versions; observation feature
+  `
+  ALTER TABLE observations ADD COLUMN feature TEXT;
+  ALTER TABLE observations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE observations ADD COLUMN used_at INTEGER;
+  ALTER TABLE observations ADD COLUMN deleted_at INTEGER;
+  ALTER TABLE items ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE items ADD COLUMN used_at INTEGER;
+  ALTER TABLE items ADD COLUMN deleted_at INTEGER;
+  ALTER TABLE items ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+  `,
 ];
 
 export function migrate(db: DatabaseSync): number {

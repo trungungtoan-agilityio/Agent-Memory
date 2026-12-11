@@ -90,7 +90,10 @@ export class Processor {
       const savedIds: number[] = [];
       this.store.db.exec("BEGIN IMMEDIATE");
       try {
-        this.store.addObservations(sessionId, session.project, drafts, Date.now(), where);
+        this.store.addObservations(sessionId, session.project, drafts, Date.now(), {
+          ...where,
+          featureOf: place ? (files) => this.historyContext!.featureOf(place.root, files) : undefined,
+        });
         if (place) {
           for (const item of result.items) {
             const feature = this.historyContext!.featureOf(place.root, item.files);

@@ -1,5 +1,7 @@
 import type { Settings } from "../config.js";
 import type { Store } from "../db/store.js";
+import { History, type Item } from "../history/history.js";
+import { projectLabel } from "../project.js";
 import type { Observation, Summary } from "../types.js";
 
 const ICON: Record<string, string> = {
@@ -20,12 +22,19 @@ function day(ms: number): string {
   return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
 }
 
+function cut(text: string, max: number): string {
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+/** One line per session: what was asked, and what is left. */
 function renderSummary(s: Summary): string {
-  const lines = [`### ${day(s.created_at)} — ${s.request}`];
-  if (s.completed) lines.push(`- Done: ${s.completed}`);
-  if (s.learned) lines.push(`- Learned: ${s.learned}`);
-  if (s.next_steps) lines.push(`- Next: ${s.next_steps}`);
-  return lines.join("\n");
+  const next = s.next_steps ? ` → next: ${cut(s.next_steps, 90)}` : "";
+  return `- ${day(s.created_at).slice(0, 10)} ${cut(s.request, 110)}${next}`;
+}
+
+function renderItem(i: Item): string {
+  return `- item #${i.id} [${i.kind}, ${i.status}] ${cut(i.title, 100)}${i.feature ? ` (${i.feature})` : ""}`;
 }
 
 function renderObservation(o: Observation): string {
@@ -33,20 +42,24 @@ function renderObservation(o: Observation): string {
 }
 
 /**
- * The text given to a new session: recent session summaries, then an index of
- * recent observations (titles and ids only, so Claude can fetch details with
- * the MCP tools when it needs them). Stops adding lines at the token budget.
+ * The text given to a new session: an index only, one line per thing, so
+ * it stays small however much is stored. Pinned things first, then open work
+ * (features in progress, open bugs), recent sessions and observations. Details
+ * come through the MCP tools (get_observations, history). Stops at the budget.
  */
-export function buildContext(
-  store: Store,
-  project: string,
-  opts: Settings["context"],
-): string {
+export function buildContext(store: Store, project: string, opts: Settings["context"]): string {
+  const history = new History(store.db);
+  const pinnedObs = store.pinnedObservations(project);
+  const pinnedItems = history.pinned(project);
+  const open = history
+    .open(project, 20)
+    .filter((i) => i.kind !== "decision" && !i.pinned);
   const summaries = store.recentSummaries(project, opts.summaries);
-  const observations = store.recentObservations(project, opts.observations);
-  if (summaries.length === 0 && observations.length === 0) return "";
+  const pinnedIds = new Set(pinnedObs.map((o) => o.id));
+  const observations = store.recentObservations(project, opts.observations).filter((o) => !pinnedIds.has(o.id));
+  if (!pinnedObs.length && !pinnedItems.length && !open.length && !summaries.length && !observations.length) return "";
 
-  const header = `# Memory for project "${project}" (agent-memory)\nFrom earlier sessions. Use the agent-memory tools (search, timeline, get_observations) to read more.`;
+  const header = `# Memory for "${projectLabel(project)}" (agent-memory)\nAn index of earlier work. Read details with get_observations (#id) and history; pin what must always be here, forget what is wrong.`;
   const parts: string[] = [header];
   let used = estimateTokens(header);
   const add = (text: string): boolean => {
@@ -56,14 +69,14 @@ export function buildContext(
     used += cost;
     return true;
   };
+  const section = (title: string, lines: string[]) => {
+    if (!lines.length || !add(title)) return;
+    for (const l of lines) if (!add(l)) break;
+  };
 
-  if (summaries.length) {
-    add("## Recent sessions");
-    for (const s of summaries) if (!add(renderSummary(s))) break;
-  }
-  if (observations.length) {
-    add("## Recent observations (newest first)");
-    for (const o of observations) if (!add(renderObservation(o))) break;
-  }
-  return parts.join("\n\n");
+  section("## Pinned", [...pinnedItems.map(renderItem), ...pinnedObs.map(renderObservation)]);
+  section("## Open work", open.map(renderItem));
+  section("## Recent sessions", summaries.map(renderSummary));
+  section("## Recent observations (newest first)", observations.map(renderObservation));
+  return parts.join("\n");
 }

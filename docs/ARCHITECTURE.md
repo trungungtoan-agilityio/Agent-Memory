@@ -39,13 +39,28 @@ The queue lives in SQLite, so nothing is lost if the worker stops: pending event
 | `raw_events` | Tool calls waiting for compression; `status`, `attempts`, `error`. |
 | `observations` | `type` (decision, bugfix, feature, refactor, discovery, change), `title`, `narrative`, JSON `facts`/`concepts`/`files`. |
 | `summaries` | Per session: `request`, `investigated`, `learned`, `completed`, `next_steps`. |
+| `items`, `item_events` | History: feature / decision / bug with status, details, files, branch, commits, code-map `feature`, a `uid` and a `version` (+1 per change), and its steps. |
+| `commits` | Default-branch commits read by git sync; a merge naming a branch closes its items. |
+| `file_touches` | Which session edited or claimed which file (parallel work). |
+
+Lifecycle columns on `observations` and `items`: `pinned` (always in context), `used_at` (last read in full), `deleted_at` (forgotten; hidden from every query, purged after 30 days). Observations also carry `branch`, `commit_sha` and `feature`.
 | `*_fts` | FTS5 external-content indexes, `unicode61 remove_diacritics 2` (accent-insensitive, e.g. Vietnamese). |
 
 Add a migration by appending to `MIGRATIONS` in `src/db/schema.ts`; never edit an old one.
 
-## Project identity
+## Project identity and scopes
 
-A session's project is the name of the nearest folder holding `.git`, else the folder's own name (`src/project.ts`). `AGENT_MEMORY_PROJECT` overrides it.
+A session's project is the **repository id** in a git working tree (origin URL without credentials, else the shared git dir), so clones and worktrees of one repository share memory; elsewhere it is the folder's name (`src/project.ts`). `AGENT_MEMORY_PROJECT` overrides it.
+
+| Scope | Where | What |
+|---|---|---|
+| personal | `~/.agent-memory/agent-memory.db` | observations, summaries, pins, the local copy of history |
+| machine | `~/.agent-memory/code/` | code index per working tree, parse cache |
+| team | `<repo>/.agentmem/` (committed) | glossary, feature names, history items and steps |
+
+## Context at session start
+
+`buildContext` gives an **index**, one line per thing, within `context.tokenBudget`: pinned items and observations, open work (features in progress, open bugs), recent sessions (asked → next), recent observations; then the code map's feature list. Bodies are read through MCP (`get_observations`, `history`), which records `used_at`.
 
 ## Extension points
 
