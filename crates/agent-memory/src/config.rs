@@ -19,6 +19,17 @@ pub struct Settings {
     pub never_send: Vec<String>,
     pub guard: GuardSettings,
     pub code_map: CodeMapSettings,
+    pub workspace: WorkspaceSettings,
+}
+
+/// Repositories of one product. The team lists them (`repos`: `acme/shop-api`,
+/// a URL, or a folder name); each person may add where their clones are (`paths`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkspaceSettings {
+    pub name: String,
+    pub repos: Vec<String>,
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -64,6 +75,7 @@ impl Default for Settings {
             never_send: Vec::new(),
             guard: GuardSettings::default(),
             code_map: CodeMapSettings::default(),
+            workspace: WorkspaceSettings::default(),
         }
     }
 }

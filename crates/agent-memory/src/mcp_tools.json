@@ -153,6 +153,10 @@
      "type": "integer",
      "minimum": 1,
      "maximum": 50
+    },
+    "workspace": {
+     "type": "boolean",
+     "description": "Also search the other repositories of this product (backend, web, mobile), when the team lists them in .agentmem/config.json"
     }
    },
    "required": [
@@ -264,7 +268,7 @@
  },
  {
   "name": "impact",
-  "description": "Before changing a function, class, component or file: everything that can break. Direct and indirect callers, importers, UI that renders it, routes it handles, listeners/emitters of the events it uses, and the tests to run.",
+  "description": "Before changing a function, class, component or file: everything that can break. Direct and indirect callers, importers, UI that renders it, routes it handles, listeners/emitters of the events it uses, and the tests to run. When the repository is part of a workspace, callers of the reached routes in the other repositories (web, mobile) are listed too.",
   "inputSchema": {
    "type": "object",
    "properties": {

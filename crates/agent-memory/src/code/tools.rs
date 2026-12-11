@@ -53,12 +53,26 @@ pub fn run_code_tool(
                 .get("include_tests")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            format_hits(&code.where_is(
-                s(args, "query"),
-                n(args, "limit", 15),
-                &kinds,
-                include_tests,
-            ))
+            let everywhere = args
+                .get("workspace")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if everywhere {
+                format_hits(&super::workspace::where_everywhere(
+                    code,
+                    s(args, "query"),
+                    n(args, "limit", 15),
+                    &kinds,
+                    include_tests,
+                ))
+            } else {
+                format_hits(&code.where_is(
+                    s(args, "query"),
+                    n(args, "limit", 15),
+                    &kinds,
+                    include_tests,
+                ))
+            }
         }
         "symbol_info" => format_info(&code.info(s(args, "name"), 30)),
         "find_feature" => {
@@ -119,11 +133,7 @@ pub fn run_code_tool(
                 format!("Added or extended {added}.\n{body}")
             }
         }
-        "impact" => format_impact(&impact_of(
-            &code.index,
-            &resolve_targets(&code.index, s(args, "target")),
-            n(args, "depth", 2),
-        )),
+        "impact" => impact_text(code, s(args, "target"), n(args, "depth", 2)),
         "similar_code" => {
             let hits = similar_to(code, s(args, "name"), None, 10);
             if hits.is_empty() {
@@ -134,4 +144,18 @@ pub fn run_code_tool(
         }
         _ => return Err(format!("unknown code tool: {name}")),
     })
+}
+
+/// The impact report, plus callers of the reached routes in the workspace's other repositories.
+pub fn impact_text(code: &CodeService, target: &str, depth: usize) -> String {
+    let r = impact_of(&code.index, &resolve_targets(&code.index, target), depth);
+    let mut text = format_impact(&r);
+    let routes = super::workspace::routes_of(&r);
+    if !routes.is_empty() && super::workspace::members(&code.root).len() > 1 {
+        let others = super::workspace::open_others(code);
+        text.push_str(&super::workspace::format_callers(
+            &super::workspace::callers_elsewhere(&others, &routes),
+        ));
+    }
+    text
 }
