@@ -5,6 +5,7 @@ pub mod git_sync;
 pub mod history;
 pub mod privacy;
 pub mod schema;
+pub mod secrets;
 pub mod store;
 pub mod team;
 pub mod time;

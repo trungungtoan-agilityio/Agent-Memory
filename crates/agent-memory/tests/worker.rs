@@ -635,3 +635,34 @@ fn processor_creates_and_updates_items() {
         .contains(&"Render PDFs on the server".to_string()));
     assert_eq!(h.get(items[0].id).unwrap().status, "superseded");
 }
+
+#[test]
+fn secrets_never_reach_memory() {
+    let db = temp().join("m.db");
+    let ing = ingest_for(
+        &db,
+        Settings {
+            never_send: vec!["config/prod.*".into()],
+            ..Settings::default()
+        },
+        None,
+    );
+    ing.prompt(&json!({ "session_id": "s", "cwd": "/tmp/x", "prompt": "use key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123 to call it" })).ok().unwrap();
+    ing.tool(&json!({ "session_id": "s", "cwd": "/tmp/x", "tool_name": "Read", "tool_input": { "file_path": "/tmp/x/.env" }, "tool_response": "DB_PASSWORD=hunter2hunter2" })).ok().unwrap();
+    ing.tool(&json!({ "session_id": "s", "cwd": "/tmp/x", "tool_name": "Bash", "tool_input": { "command": "cat config/prod.yaml" }, "tool_response": "anything" })).ok().unwrap();
+    ing.tool(&json!({ "session_id": "s", "cwd": "/tmp/x", "tool_name": "Bash", "tool_input": { "command": "psql postgres://app:s3cretPass@db/x" }, "tool_response": "export GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB" })).ok().unwrap();
+    let s = Store::open(&db).unwrap();
+    assert_eq!(s.prompts_for("s")[0].text, "use key [secret] to call it");
+    let ev = s.pending_events("s", 10);
+    assert_eq!(
+        ev[0].output,
+        "[content of /tmp/x/.env withheld: secret file]"
+    );
+    assert_eq!(
+        ev[1].input,
+        "[content of config/prod.yaml withheld: secret file]"
+    );
+    assert!(ev[2].input.contains("app:[secret]@db") && !ev[2].output.contains("ghp_"));
+    let all = format!("{:?}", ev);
+    assert!(!all.contains("hunter2") && !all.contains("s3cretPass") && !all.contains("sk-ant"));
+}
