@@ -188,21 +188,35 @@ sequenceDiagram
 
 ---
 
-## 9. Gợi ý cho Agent-Memory (recall-mem)
+## 9. Gợi ý cho Agent-Memory
 
-| Genii có | Agent-Memory nên |
-|---|---|
-| Index 1 dòng + đọc lazy | Áp dụng cho `buildContext`: SessionStart chỉ đưa **index** (observation, feature, glossary), body lấy qua MCP `get`. Có ngân sách token. |
-| Optimistic lock theo version | Dùng cho `.agentmem/` của team: mỗi item có `version`/`hash`, merge khi khác nhau (git đã lo một phần). |
-| `kind` rõ ràng (preference/project/reference) | Thêm `preference` (cách người dùng muốn làm) và `reference` bên cạnh `observations.type`. |
-| Summary ghi đè mỗi lượt + roll-up theo tháng | Thêm bảng `rollups(project, month)` gộp summaries và observations cũ, giảm token khi search. |
-| `usedAt` / `pinned` | Thêm `used_at`, `pinned` vào observation và history để xếp hạng context và dọn item cũ. |
-| Xoá mềm 30 ngày | `deleted_at` thay cho xoá hẳn. |
-| Offline copy + sync | Đã có (SQLite local). Thêm bước sync lên Genii hoặc team. |
-| **Thiếu scope project/team** | Đây là chỗ Agent-Memory hơn Genii: scope `personal` (SQLite) / `team` (`.agentmem/` trong repo) / `project` (repoId). Giữ thiết kế này. |
-| **Thiếu liên kết với code** | Agent-Memory có code map và feature: mỗi memory item nên gắn `feature`/`files` để biết item nào đã cũ khi file đổi. |
+> Đối chiếu với Agent-Memory sau các stacked PR #1–#8 (tên mới `agent-memory`, PR #6), không phải bản đầu tiên trên `main`. Cột "Quyết định" ghi việc làm ở PR #9 (`feat/memory-lifecycle`) hoặc để sau.
 
-**Đề xuất tích hợp:** Agent-Memory có thể là "tầng code" bên dưới Genii.
+### Agent-Memory đang có gì (để so cho đúng)
+
+| Lớp | Lưu ở | Scope | Nạp vào context |
+|---|---|---|---|
+| Observation + session summary | SQLite `~/.agent-memory/agent-memory.db` | cá nhân, theo **project** = tên thư mục git (*không* phải repoId) | SessionStart: summary gần đây (mỗi cái vài dòng) + **index** observation (`#id` + tiêu đề); chi tiết qua MCP `get_observations` |
+| Code map: index, feature, impact | SQLite `~/.agent-memory/code/<repo>.db` + cache parse | máy (mỗi working tree), không chia sẻ | SessionStart: bản đồ feature 1 dòng/feature (ngân sách `codeMap.contextTokens`); còn lại qua MCP |
+| Glossary, tên feature | `.agentmem/glossary.yml`, `.agentmem/features.json` | **team** (commit vào repo) | dùng khi tìm, không nạp |
+| Lịch sử feature / decision / bug + các bước | SQLite (bảng `items`, `item_events`) + `.agentmem/history/<uid>/` | **project** = repoId (origin URL) và **team** | qua MCP `history`, `find_feature` |
+
+Như vậy: "Offline copy + sync" và "scope team" đã có (PR #7); "gắn memory với feature/files" đã có cho `items` (PR #5) nhưng **chưa** có cho observation; observation và summary vẫn theo tên thư mục chứ chưa theo repoId.
+
+### Từng gợi ý
+
+| Genii có | Gợi ý | Hiện trạng | Quyết định |
+|---|---|---|---|
+| Index 1 dòng + đọc lazy | SessionStart chỉ đưa index | Một phần: observation và feature đã là index; **summary** vẫn đưa nhiều dòng, **item đang mở** (bug open, feature in_progress) chưa có trong context | **Làm (#9)**: summary 1 dòng/phiên, thêm index item đang mở và item được ghim, tất cả trong một ngân sách token |
+| Optimistic lock theo version | `version` cho item trong `.agentmem/` | Hiện dùng "`updated_at` mới hơn thắng" + mỗi bước một file. Lệch giờ giữa hai máy có thể làm sai | **Làm (#9)**: `version` tăng mỗi lần sửa; khi đọc file, version cao hơn thắng, bằng nhau mới xét `updated_at`. Không chặn ghi như Genii vì git merge đã là bước kiểm tra |
+| `kind` preference / reference | Thêm preference, reference | Agent-Memory là memory **về code**. Cách người dùng muốn làm việc đã thuộc về Genii (note `preference`) và `CLAUDE.md` | **Để sau**, theo hướng khác: một kind `convention` trong `.agentmem/` (quy ước code của team, ví dụ "tiền dùng số nguyên đồng"). Không làm `preference` |
+| Summary + roll-up theo tháng | Bảng `rollups(project, month)` | Chưa có | **Để sau**: cần Claude API để tóm tắt, và chỉ có ích khi đã tích lũy nhiều tháng dữ liệu |
+| `usedAt` / `pinned` | `used_at`, `pinned` cho observation và item | Chưa có | **Làm (#9)**: `used_at` cập nhật khi Claude đọc chi tiết; MCP `pin` để ghim; item hoặc observation được ghim luôn có trong context |
+| Xoá mềm 30 ngày | `deleted_at` | Chưa có lệnh xoá nào | **Làm (#9)**: MCP/CLI `forget` và `restore`, ẩn khỏi mọi truy vấn, xoá hẳn sau 30 ngày |
+| Thiếu scope | personal / team / project | Đã có (xem bảng trên) | **Làm thêm (#9)**: observation và summary dùng **repoId** làm project khi là repo git, để hai clone của cùng một repo chung memory, và hai repo trùng tên không bị lẫn |
+| Thiếu liên kết với code | gắn `feature`/`files` | Item đã có; observation chỉ có `files` | **Làm (#9)**: observation có thêm `feature` (feature mà phần lớn file của nó thuộc về). **Để sau**: đánh dấu "có thể đã cũ" khi file của item có commit mới sau lần cập nhật cuối |
+
+**Đề xuất tích hợp** (giữ nguyên ý): Agent-Memory là "tầng code" bên dưới Genii.
 - Genii giữ memory về người dùng và công việc (preference, quyết định, ticket).
 - Agent-Memory giữ memory về code (map, glossary, impact, lịch sử feature).
-- Cầu nối: một MCP tool hoặc hook đẩy **summary rút gọn theo feature** thành note `kind=project` của Genii, và ngược lại đọc `preference` của Genii vào context.
+- Cầu nối (**để sau**): một MCP tool hoặc hook đẩy summary rút gọn theo feature thành note `kind=project` của Genii, và đọc `preference` của Genii vào context.
