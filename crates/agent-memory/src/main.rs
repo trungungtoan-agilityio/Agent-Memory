@@ -14,6 +14,7 @@ Usage:
   agent-memory workspace                 the repositories of this product (workspace in .agentmem/config.json)
   agent-memory info <name>               a symbol: definition, members, uses, used by
   agent-memory impact <name|path>        what a change can break, and the tests to run
+  agent-memory impact --diff [base] [--json]   the same for everything changed since base (default origin/HEAD), as Markdown for a PR
   agent-memory feature <words…> [--json] the feature these words are about
   agent-memory map [--label] [--all]     list features; --label names them with Claude (+ glossary)
   agent-memory glossary [term = code words, …]

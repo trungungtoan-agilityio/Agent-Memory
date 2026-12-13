@@ -59,6 +59,22 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
         "info" => println!("{}", format_info(&open_fresh(&cwd, true)?.info(&words, 30))),
         "impact" => {
             let code = open_fresh(&cwd, true)?;
+            if let Some(i) = rest.iter().position(|a| a == "--diff") {
+                use crate::code::diff;
+                let base = rest
+                    .get(i + 1)
+                    .filter(|b| !b.starts_with("--"))
+                    .cloned()
+                    .unwrap_or_else(|| diff::default_base(&code.root));
+                let changes = diff::changes_since(&code.root, &base)?;
+                let report = diff::diff_impact(&code, &base, &changes, 2);
+                if json {
+                    println!("{}", serde_json::to_string(&report).unwrap_or_default());
+                } else {
+                    println!("{}", diff::format_markdown(&report));
+                }
+                return Ok(());
+            }
             println!("{}", crate::code::tools::impact_text(&code, &words, 2));
         }
         "workspace" => {

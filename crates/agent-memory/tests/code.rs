@@ -794,3 +794,61 @@ fn a_workspace_spans_backend_web_and_mobile() {
     );
     assert!(!paths.iter().any(|p| p.starts_with("blog:")));
 }
+
+#[test]
+fn impact_of_a_branch_diff() {
+    use agent_memory::code::diff::{changes_since, diff_impact, format_markdown, MARKER};
+    let (root, home) = project(&shop());
+    let g = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    g(&["init", "-q", "-b", "main"]);
+    g(&["add", "-A"]);
+    g(&["commit", "-qm", "base"]);
+    g(&["checkout", "-q", "-b", "feat/round"]);
+    // a committed change inside formatMoney, an uncommitted one, a deleted file
+    let money = root.join("src/shared/money.ts");
+    let text = std::fs::read_to_string(&money).unwrap();
+    std::fs::write(&money, text.replace("toFixed(2)", "toFixed(0)")).unwrap();
+    g(&["commit", "-qam", "round"]);
+    std::fs::remove_file(root.join("src/ui/MoneyInput.tsx")).unwrap();
+
+    let mut code = CodeService::open(&root, &home).unwrap();
+    code.refresh(None).unwrap();
+    let changes = changes_since(&root, "main").unwrap();
+    assert!(changes
+        .iter()
+        .any(|c| c.path == "src/shared/money.ts" && !c.deleted));
+    assert!(changes
+        .iter()
+        .any(|c| c.path == "src/ui/MoneyInput.tsx" && c.deleted));
+    let r = diff_impact(&code, "main", &changes, 2);
+    assert_eq!(r.changed[0].0, "src/shared/money.ts");
+    assert!(
+        r.changed[0].1.iter().any(|s| s == "formatMoney"),
+        "{:?}",
+        r.changed
+    );
+    assert!(r.impact.routes.iter().any(|x| x.0 == "POST /receipts"));
+    assert!(
+        r.tests
+            .contains(&"test/receipt.service.test.ts".to_string()),
+        "{:?}",
+        r.tests
+    );
+    let md = format_markdown(&r);
+    assert!(md.starts_with(MARKER));
+    assert!(md.contains("src/ui/MoneyInput.tsx: **deleted**"), "{md}");
+    assert!(md.contains("- [ ] test/receipt.service.test.ts"), "{md}");
+    assert!(md.contains("`ReceiptService.createReceipt`"), "{md}");
+    // nothing changed
+    let none = diff_impact(&code, "HEAD", &[], 2);
+    assert!(format_markdown(&none).contains("No indexed code changed"));
+}

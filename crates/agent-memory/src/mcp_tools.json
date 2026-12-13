@@ -282,11 +282,13 @@
      "type": "integer",
      "minimum": 1,
      "maximum": 4
+    },
+    "diff": {
+     "type": "string",
+     "description": "Instead of a target: everything changed on this branch (and not yet committed) since this base branch, e.g. \"origin/main\"; \"\" for the default branch. Use before opening a pull request."
     }
    },
-   "required": [
-    "target"
-   ],
+   "required": [],
    "$schema": "http://json-schema.org/draft-07/schema#"
   },
   "execution": {

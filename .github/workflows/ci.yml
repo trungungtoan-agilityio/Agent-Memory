@@ -36,3 +36,36 @@ jobs:
           cp /tmp/test.log test.log
           git add test.log && git commit -qm "test log ${{ github.sha }}"
           git push -f origin "HEAD:refs/heads/ci-logs/${{ matrix.os }}"
+  action:
+    # the pull-request action (action.yml) on a sample repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: A sample repository with a change on a branch
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/sample"; mkdir -p "$d/src" "$d/test"; cd "$d"
+          git init -q -b main && git config user.name t && git config user.email t@t
+          printf 'export function total(xs: number[]) { return xs.length; }\n' > src/money.ts
+          printf 'import { total } from "./money";\nexport function pay(xs: number[]) { return total(xs); }\n' > src/pay.ts
+          printf 'import { total } from "../src/money";\ntest("total", () => total([]));\n' > test/money.test.ts
+          git add -A && git commit -qm base
+          git checkout -q -b feature
+          printf 'export function total(xs: number[]) { return xs.reduce((a, b) => a + b, 0); }\n' > src/money.ts
+          git commit -qam change
+          echo "SAMPLE=$d" >> "$GITHUB_ENV"
+      - uses: ./
+        id: impact
+        with:
+          working-directory: ${{ env.SAMPLE }}
+          base: main
+          comment: "false"
+      - name: The report names the caller and the test
+        shell: bash
+        run: |
+          cat "${{ steps.impact.outputs.report }}"
+          grep -q '`total`' "${{ steps.impact.outputs.report }}"
+          grep -q 'src/pay.ts' "${{ steps.impact.outputs.report }}"
+          grep -q 'test/money.test.ts' "${{ steps.impact.outputs.report }}"

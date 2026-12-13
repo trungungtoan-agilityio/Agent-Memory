@@ -133,7 +133,23 @@ pub fn run_code_tool(
                 format!("Added or extended {added}.\n{body}")
             }
         }
-        "impact" => impact_text(code, s(args, "target"), n(args, "depth", 2)),
+        "impact" => match args.get("diff").and_then(|v| v.as_str()) {
+            Some(base) => {
+                let base = if base.is_empty() {
+                    super::diff::default_base(&code.root)
+                } else {
+                    base.to_string()
+                };
+                let changes = super::diff::changes_since(&code.root, &base)?;
+                super::diff::format_markdown(&super::diff::diff_impact(
+                    code,
+                    &base,
+                    &changes,
+                    n(args, "depth", 2),
+                ))
+            }
+            None => impact_text(code, s(args, "target"), n(args, "depth", 2)),
+        },
         "similar_code" => {
             let hits = similar_to(code, s(args, "name"), None, 10);
             if hits.is_empty() {
