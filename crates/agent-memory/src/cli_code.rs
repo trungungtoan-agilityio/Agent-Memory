@@ -2,7 +2,6 @@
 
 use crate::code::cache::ParseCache;
 use crate::code::glossary::Entry;
-use crate::code::impact::{format_impact, impact_of, resolve_targets};
 use crate::code::indexer::cache_path;
 use crate::code::service::{format_features, format_hits, format_info, CodeService};
 use crate::config::{ensure_home, settings_for, tree_root};
@@ -44,7 +43,13 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
             println!("{}", serde_json::Value::Object(json));
         }
         "where" => {
-            let hits = open_fresh(&cwd, true)?.where_is(&words, 15, &[], false);
+            let code = open_fresh(&cwd, true)?;
+            let words = words.replace("--workspace", "").trim().to_string();
+            let hits = if rest.iter().any(|a| a == "--workspace") {
+                crate::code::workspace::where_everywhere(&code, &words, 15, &[], false)
+            } else {
+                code.where_is(&words, 15, &[], false)
+            };
             if json {
                 println!("{}", serde_json::to_string(&hits).unwrap_or_default());
             } else {
@@ -54,14 +59,16 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
         "info" => println!("{}", format_info(&open_fresh(&cwd, true)?.info(&words, 30))),
         "impact" => {
             let code = open_fresh(&cwd, true)?;
-            println!(
-                "{}",
-                format_impact(&impact_of(
-                    &code.index,
-                    &resolve_targets(&code.index, &words),
-                    2
-                ))
-            );
+            println!("{}", crate::code::tools::impact_text(&code, &words, 2));
+        }
+        "workspace" => {
+            let ms = crate::code::workspace::members(&cwd);
+            if ms.len() == 1 {
+                println!("no workspace: list the product's repositories in .agentmem/config.json, e.g. {{ \"workspace\": {{ \"name\": \"shop\", \"repos\": [\"acme/shop-api\", \"acme/shop-mobile\"] }} }}");
+            }
+            for m in ms {
+                println!("{}  {}", m.name, m.root.display());
+            }
         }
         "feature" => {
             let found = open_fresh(&cwd, true)?.find_feature(&words, 3);

@@ -73,6 +73,8 @@ pub struct CodeService {
     pub index: CodeIndex,
     pub glossary: Glossary,
     pub max_files: usize,
+    /// agent-memory's data folder (indexes of the other repositories live there too)
+    pub home: PathBuf,
 }
 
 fn fold_phrase(t: &str) -> String {
@@ -97,6 +99,7 @@ impl CodeService {
             index,
             glossary,
             max_files: 50_000,
+            home: home.to_path_buf(),
         })
     }
 
