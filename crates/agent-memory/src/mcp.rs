@@ -377,11 +377,23 @@ impl McpServer {
             }
             "who_is_working" => {
                 let (repo, me) = self.place();
-                format_work(
+                let mut text = format_work(
                     &self.store.active_work(&repo, 2 * 3_600_000, now),
                     me.as_deref(),
                     now,
-                )
+                );
+                // teammates on other machines, when the team shares presence
+                let root = repo_root(&self.cwd);
+                if crate::config::settings_for(Some(&root)).is_ok_and(|s| s.presence.enabled) {
+                    let _ = crate::memory::presence::fetch(&root);
+                    let all = crate::memory::presence::read(&root, now);
+                    text.push_str(&crate::memory::presence::format(
+                        &all,
+                        &crate::memory::presence::machine_id(&root),
+                        now,
+                    ));
+                }
+                text
             }
             "claim" => {
                 let (repo, me) = self.place();

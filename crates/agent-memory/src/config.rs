@@ -21,6 +21,14 @@ pub struct Settings {
     pub code_map: CodeMapSettings,
     pub workspace: WorkspaceSettings,
     pub github: GithubSettings,
+    pub presence: PresenceSettings,
+}
+
+/// Share who works on what with the team through the branch `agentmem/presence` (pushes to origin).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PresenceSettings {
+    pub enabled: bool,
 }
 
 /// GitHub pull requests and issues (`agent-memory github sync`).
@@ -97,6 +105,7 @@ impl Default for Settings {
             code_map: CodeMapSettings::default(),
             workspace: WorkspaceSettings::default(),
             github: GithubSettings::default(),
+            presence: PresenceSettings::default(),
         }
     }
 }
