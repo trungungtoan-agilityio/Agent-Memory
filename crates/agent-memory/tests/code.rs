@@ -956,3 +956,98 @@ fn api_contracts_trpc_openapi_graphql() {
         );
     }
 }
+
+#[test]
+fn e2e_tests_map_to_pages_components_and_features() {
+    let files: Vec<(String, String)> = [
+        ("web/next.config.js", "module.exports = {};\n"),
+        ("web/src/app/receipts/page.tsx", "import { PayButton } from \"../../receipts/PayButton\";\nexport default function ReceiptsPage() { return <PayButton />; }\n"),
+        ("web/src/receipts/PayButton.tsx", "export function PayButton() { return <button data-testid=\"pay-receipt\">Pay</button>; }\n"),
+        ("web/src/nav/Menu.tsx", "export function Menu() { return <Link href=\"/receipts\">Receipts</Link>; }\n"),
+        (
+            "web/e2e/receipts.spec.ts",
+            "test('pays a receipt', async ({ page }) => {\n  await page.goto('/receipts');\n  await page.getByTestId('pay-receipt').click();\n});\n",
+        ),
+        (
+            "web/cypress/e2e/pay.cy.ts",
+            "it('pays', () => {\n  cy.visit('/receipts');\n  cy.get('[data-testid=\"pay-receipt\"]').click();\n  cy.intercept('POST', '/api/receipts/*/pay');\n});\n",
+        ),
+        (
+            "mobile/lib/pay_button.dart",
+            "class PayButton extends StatelessWidget {\n  @override\n  Widget build(BuildContext context) => ElevatedButton(key: const Key('pay'), onPressed: null, child: Text('Pay'));\n}\n",
+        ),
+        (
+            "mobile/integration_test/pay_test.dart",
+            "void main() {\n  testWidgets('pays', (t) async {\n    await t.tap(find.byKey(const Key('pay')));\n  });\n}\n",
+        ),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let code = service(&files);
+    let idx = &code.index;
+    // the page is visited by both E2E suites and linked from the menu
+    let page = &code.info("PAGE /receipts", 30)[0];
+    let visitors: Vec<&str> = page
+        .used_by
+        .iter()
+        .filter(|u| u.0 == "request")
+        .map(|u| u.2.as_str())
+        .collect();
+    for f in [
+        "web/e2e/receipts.spec.ts",
+        "web/cypress/e2e/pay.cy.ts",
+        "web/src/nav/Menu.tsx",
+    ] {
+        assert!(visitors.contains(&f), "{f}: {visitors:?}");
+    }
+    // selectors reach the component that declares the test id
+    let button = &code.info("PayButton", 30);
+    let web_btn = button
+        .iter()
+        .find(|i| i.symbol.path.ends_with(".tsx"))
+        .unwrap();
+    let selectors: Vec<&str> = web_btn
+        .used_by
+        .iter()
+        .filter(|u| u.0 == "selects")
+        .map(|u| u.2.as_str())
+        .collect();
+    assert_eq!(
+        selectors,
+        ["web/cypress/e2e/pay.cy.ts", "web/e2e/receipts.spec.ts"]
+    );
+    let dart_btn = button
+        .iter()
+        .find(|i| i.symbol.path.ends_with(".dart"))
+        .unwrap();
+    assert!(dart_btn
+        .used_by
+        .iter()
+        .any(|u| u.0 == "selects" && u.2 == "mobile/integration_test/pay_test.dart"));
+    // changing the button lists the E2E tests to run
+    let r = impact_of(
+        idx,
+        &resolve_targets(idx, "web/src/receipts/PayButton.tsx"),
+        2,
+    );
+    assert!(
+        r.tests.contains(&"web/e2e/receipts.spec.ts".to_string())
+            && r.tests.contains(&"web/cypress/e2e/pay.cy.ts".to_string()),
+        "{}",
+        format_impact(&r)
+    );
+    // and the feature lists them as its tests
+    let f = code.find_feature("receipts", 3);
+    let receipts = f
+        .iter()
+        .find(|d| d.files.iter().any(|p| p.ends_with("PayButton.tsx")))
+        .expect("receipts feature");
+    assert!(
+        receipts
+            .tests
+            .contains(&"web/e2e/receipts.spec.ts".to_string()),
+        "{:?}",
+        receipts.tests
+    );
+}

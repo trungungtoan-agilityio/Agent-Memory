@@ -593,6 +593,22 @@ impl<'a> Py<'a> {
                     }
                 }
             }
+            // E2E (Playwright for Python): page.goto(f"{base}/receipts"), page.get_by_test_id("pay")
+            if obj.is_some() && name == "goto" {
+                if let Some(path) = args
+                    .first()
+                    .and_then(|a| self.url_text(*a))
+                    .and_then(|u| super::api::clean_url(&u))
+                {
+                    self.out
+                        .edge(scope, "request", &format!("PAGE {path}"), node, None);
+                }
+            }
+            if name == "get_by_test_id" {
+                if let Some(id) = first.clone() {
+                    self.out.edge(scope, "selects", &id, node, None);
+                }
+            }
             // requests: requests.post(f"{BASE}/receipts/{id}"), client.get("/api/v1/items") in tests
             if obj.is_some() && matches!(name.as_str(), "get" | "post" | "put" | "patch" | "delete")
             {

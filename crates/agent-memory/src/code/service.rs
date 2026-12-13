@@ -338,6 +338,25 @@ impl CodeService {
             )
             .and_then(|mut st| st.query_map([feature_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .unwrap_or_default();
+        // tests elsewhere (e2e/, API tests, other folders) that import, call, visit or select this feature's code
+        let reaching: Vec<String> = db
+            .prepare(
+                "SELECT DISTINCT tf.path FROM edges e JOIN files tf ON tf.id = e.file_id JOIN feature_files ff ON ff.file_id = e.target_file_id
+                 WHERE ff.feature_id = ? AND tf.is_test = 1 ORDER BY tf.path",
+            )
+            .and_then(|mut st| st.query_map([feature_id], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        let mut tests: Vec<String> = files
+            .iter()
+            .filter(|(_, t)| *t)
+            .map(|(p, _)| p.clone())
+            .collect();
+        for t in reaching {
+            if !tests.contains(&t) {
+                tests.push(t);
+            }
+        }
+        tests.truncate(limit.max(10));
         Some(FeatureDetail {
             feature,
             files: files
@@ -346,12 +365,7 @@ impl CodeService {
                 .take(limit)
                 .map(|(p, _)| p.clone())
                 .collect(),
-            tests: files
-                .iter()
-                .filter(|(_, t)| *t)
-                .take(limit)
-                .map(|(p, _)| p.clone())
-                .collect(),
+            tests,
             entries,
             events,
         })
