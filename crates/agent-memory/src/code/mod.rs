@@ -4,6 +4,7 @@ pub mod diff;
 pub mod extract;
 pub mod extract_dart;
 pub mod extract_go;
+pub mod extract_infra;
 pub mod extract_py;
 pub mod features;
 pub mod git;

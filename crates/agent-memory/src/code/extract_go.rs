@@ -492,6 +492,12 @@ impl<'a> Go<'a> {
             }
         }
         // routes: r.GET("/x", h), http.HandleFunc("POST /x", h), mux.HandleFunc("/x", h).Methods("POST")
+        // environment variables: os.Getenv("DATABASE_URL"), os.LookupEnv(…)
+        if matches!(name.as_str(), "Getenv" | "LookupEnv") && operand.as_deref() == Some("os") {
+            if let Some(v) = first.clone() {
+                self.out.edge(scope, "env", &v, node, None);
+            }
+        }
         // requests: http.Get(url), http.NewRequest("POST", url, body), client.R().Post("/x")
         let url_at = |i: usize| -> Option<String> {
             let a = args.get(i)?;

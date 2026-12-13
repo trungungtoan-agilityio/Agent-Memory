@@ -333,6 +333,16 @@ impl<'a> Py<'a> {
                 self.visit_children(node, scope, in_class);
             }
             "call" => self.call(node, scope, in_class),
+            // os.environ["X"]
+            "subscript" => {
+                let value = node.child_by_field_name("value").map(|v| self.out.text(v));
+                if value == Some("os.environ") {
+                    if let Some(v) = self.string(node.child_by_field_name("subscript")) {
+                        self.out.edge(scope, "env", &v, node, None);
+                    }
+                }
+                self.visit_children(node, scope, in_class);
+            }
             _ => self.visit_children(node, scope, in_class),
         }
     }
@@ -572,6 +582,12 @@ impl<'a> Py<'a> {
             .and_then(|f| self.callee(f))
         {
             let first = self.string(args.first().copied());
+            // environment variables: os.getenv("X"), os.environ.get("X")
+            let env_call = (name == "getenv" && obj.as_deref() == Some("os"))
+                || (name == "get" && obj.as_deref() == Some("os.environ"));
+            if let (true, Some(v)) = (env_call, first.clone()) {
+                self.out.edge(scope, "env", &v, node, None);
+            }
             // Django: path("receipts/", views.create_receipt)
             if obj.is_none() && matches!(name.as_str(), "path" | "re_path" | "url") {
                 if let (Some(p), Some(h)) = (first.clone(), args.get(1)) {

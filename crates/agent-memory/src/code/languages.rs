@@ -1,4 +1,5 @@
-//! Languages the code index understands: TypeScript, TSX, JavaScript, Go, Python, Dart.
+//! Languages the code index understands: TypeScript, TSX, JavaScript, Go, Python, Dart,
+//! and DevOps files read without a grammar (.env examples, Dockerfiles, infra YAML, Terraform).
 
 use tree_sitter::Language;
 
@@ -10,6 +11,10 @@ pub enum Lang {
     Go,
     Python,
     Dart,
+    DotEnv,
+    Dockerfile,
+    Yaml,
+    Terraform,
 }
 
 impl Lang {
@@ -21,9 +26,26 @@ impl Lang {
             Lang::Go => "go",
             Lang::Python => "python",
             Lang::Dart => "dart",
+            Lang::DotEnv => "dotenv",
+            Lang::Dockerfile => "dockerfile",
+            Lang::Yaml => "yaml",
+            Lang::Terraform => "terraform",
         }
     }
 
+    /// The line-based reader of a DevOps file, if this is one.
+    pub fn infra(self) -> Option<super::extract_infra::Infra> {
+        use super::extract_infra::Infra;
+        match self {
+            Lang::DotEnv => Some(Infra::DotEnv),
+            Lang::Dockerfile => Some(Infra::Dockerfile),
+            Lang::Yaml => Some(Infra::Yaml),
+            Lang::Terraform => Some(Infra::Terraform),
+            _ => None,
+        }
+    }
+
+    /// The tree-sitter grammar (DevOps files have none and never ask for one).
     pub fn grammar(self) -> Language {
         match self {
             Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -32,11 +54,23 @@ impl Lang {
             Lang::Go => tree_sitter_go::LANGUAGE.into(),
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
             Lang::Dart => tree_sitter_dart::LANGUAGE.into(),
+            Lang::DotEnv | Lang::Dockerfile | Lang::Yaml | Lang::Terraform => {
+                unreachable!("{} files are read without a grammar", self.name())
+            }
         }
     }
 }
 
 pub fn language_for(path: &str) -> Option<Lang> {
+    if let Some(i) = super::extract_infra::infra_for(path) {
+        use super::extract_infra::Infra;
+        return Some(match i {
+            Infra::DotEnv => Lang::DotEnv,
+            Infra::Dockerfile => Lang::Dockerfile,
+            Infra::Yaml => Lang::Yaml,
+            Infra::Terraform => Lang::Terraform,
+        });
+    }
     // declarations, bundles and generated code
     const SKIP: &[&str] = &[
         ".d.ts",
