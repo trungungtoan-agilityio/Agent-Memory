@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
 /// Bump when the output changes: indexes and cached parses are rebuilt.
-pub const EXTRACT_VERSION: u32 = 1008;
+pub const EXTRACT_VERSION: u32 = 1010;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
@@ -204,6 +204,207 @@ impl<'a> Walker<'a> {
         }
     }
 
+    fn pairs<'t>(obj: Node<'t>) -> Vec<Node<'t>> {
+        let mut c = obj.walk();
+        obj.named_children(&mut c).collect()
+    }
+
+    fn key_text(&self, pair: Node) -> Option<String> {
+        let k = pair
+            .child_by_field_name("key")
+            .or_else(|| pair.child_by_field_name("name"))?;
+        Some(self.text(k).trim_matches(['"', '\'', '`']).to_string())
+    }
+
+    /// API contracts: tRPC routers and client calls, OpenAPI `createRoute`,
+    /// GraphQL documents. True when the call was fully handled here.
+    fn contracts(
+        &mut self,
+        node: Node,
+        name: &str,
+        object: &Option<String>,
+        args: &[Node],
+        scope: Option<usize>,
+    ) -> bool {
+        // const invoiceRouter = createTRPCRouter({ paymentStatus: protectedProcedure.query(…), items: itemsRouter })
+        if matches!(
+            name,
+            "createTRPCRouter" | "router" | "createRouter" | "mergeRouters"
+        ) && object.as_deref().is_none_or(|o| o == "t")
+        {
+            let var = node
+                .parent()
+                .filter(|p| p.kind() == "variable_declarator")
+                .and_then(|p| p.child_by_field_name("name"))
+                .map(|n| self.text(n).to_string());
+            if let (Some(var), Some(obj)) = (var, args.first().filter(|a| a.kind() == "object")) {
+                for pair in Self::pairs(*obj) {
+                    let (Some(key), Some(value)) =
+                        (self.key_text(pair), pair.child_by_field_name("value"))
+                    else {
+                        self.visit(pair, scope);
+                        continue;
+                    };
+                    let vt = self.text(value);
+                    if value.kind() == "identifier" {
+                        self.add_edge(None, "mount", vt, pair, Some(format!("{var}.{key}")));
+                    } else if [".query(", ".mutation(", ".subscription("]
+                        .iter()
+                        .any(|m| vt.contains(m))
+                    {
+                        let sig = first_line(vt, 120);
+                        let route = self.add_symbol(
+                            None,
+                            &format!("RPC {var}.{key}"),
+                            None,
+                            "route",
+                            false,
+                            pair,
+                            pair,
+                            sig,
+                            String::new(),
+                        );
+                        self.visit(value, Some(route));
+                    } else {
+                        self.visit(value, scope);
+                    }
+                }
+                return true;
+            }
+        }
+        // OpenAPI (Hono, zod-openapi): createRoute({ method: "get", path: "/invoices/{id}" })
+        if name == "createRoute" {
+            if let Some(obj) = args.first().filter(|a| a.kind() == "object") {
+                let mut method = None;
+                let mut path = None;
+                for p in Self::pairs(*obj) {
+                    match self.key_text(p).as_deref() {
+                        Some("method") => {
+                            method = self.string_value(p.child_by_field_name("value"))
+                        }
+                        Some("path") => path = self.string_value(p.child_by_field_name("value")),
+                        _ => {}
+                    }
+                }
+                if let (Some(m), Some(p)) = (method, path) {
+                    let sig = first_line(self.text(node), 120);
+                    self.add_symbol(
+                        None,
+                        &format!("{} {p}", m.to_uppercase()),
+                        None,
+                        "route",
+                        false,
+                        node,
+                        node,
+                        sig,
+                        String::new(),
+                    );
+                }
+            }
+            return false;
+        }
+        // GraphQL documents: gql`query { receipts { id } }`, graphql(`…`)
+        if matches!(name, "gql" | "graphql") && object.is_none() {
+            // gql`…` keeps the template as `arguments`; graphql("…") has it as the first argument
+            let tagged = node
+                .child_by_field_name("arguments")
+                .filter(|a| a.kind() == "template_string");
+            if let Some(doc) = tagged
+                .or_else(|| args.first().copied())
+                .filter(|a| matches!(a.kind(), "template_string" | "string"))
+            {
+                for (_, field) in super::api::graphql_fields(self.text(doc)) {
+                    self.add_edge(scope, "request", &format!("GQL {field}"), node, None);
+                }
+            }
+            return true;
+        }
+        // tRPC clients: trpc.invoice.paymentStatus.queryOptions(), api.post.create.useMutation()
+        const TRPC_CALLS: &[&str] = &[
+            "useQuery",
+            "useSuspenseQuery",
+            "useInfiniteQuery",
+            "useSuspenseInfiniteQuery",
+            "useMutation",
+            "useSubscription",
+            "query",
+            "mutate",
+            "queryOptions",
+            "mutationOptions",
+            "infiniteQueryOptions",
+            "subscriptionOptions",
+            "queryKey",
+            "queryFilter",
+            "prefetch",
+            "fetch",
+            "invalidate",
+            "setData",
+            "getData",
+        ];
+        if TRPC_CALLS.contains(&name) {
+            if let Some(o) = object {
+                let segs: Vec<&str> = o.split('.').collect();
+                if segs.len() >= 3
+                    && matches!(
+                        segs[0],
+                        "trpc" | "api" | "client" | "caller" | "utils" | "trpcClient"
+                    )
+                    && segs.iter().all(|s| is_identifier(s))
+                {
+                    self.add_edge(
+                        scope,
+                        "request",
+                        &format!("RPC {}", segs[1..].join(".")),
+                        node,
+                        None,
+                    );
+                }
+            }
+        }
+        false
+    }
+
+    /// Apollo-style resolvers: { Query: { receipts: … }, Mutation: { payReceipt(…) { … } } }.
+    fn graphql_resolvers(&mut self, pair: Node) -> bool {
+        let Some(key) = self.key_text(pair) else {
+            return false;
+        };
+        if !matches!(key.as_str(), "Query" | "Mutation" | "Subscription") {
+            return false;
+        }
+        let Some(value) = pair
+            .child_by_field_name("value")
+            .filter(|v| v.kind() == "object")
+        else {
+            return false;
+        };
+        for p in Self::pairs(value) {
+            let Some(field) = self.key_text(p) else {
+                continue;
+            };
+            let sig = first_line(self.text(p), 120);
+            let route = self.add_symbol(
+                None,
+                &format!("GQL {field}"),
+                None,
+                "route",
+                false,
+                p,
+                p,
+                sig,
+                String::new(),
+            );
+            let body = p.child_by_field_name("value").unwrap_or(p);
+            if body.kind() == "identifier" || body.kind() == "member_expression" {
+                let h = self.text(body).rsplit('.').next().unwrap_or("").to_string();
+                self.add_edge(Some(route), "handles", &h, body, None);
+            } else {
+                self.visit(body, Some(route));
+            }
+        }
+        true
+    }
+
     /// A URL argument with substitutions as `{}`: "…", `…${x}…`, "a" + x.
     fn url_text(&self, n: Node) -> Option<String> {
         match n.kind() {
@@ -358,6 +559,9 @@ impl<'a> Walker<'a> {
     }
 
     fn visit(&mut self, node: Node, scope: Option<usize>) {
+        if node.kind() == "pair" && self.graphql_resolvers(node) {
+            return;
+        }
         let mut next = scope;
         let exported = node
             .parent()
@@ -670,6 +874,9 @@ impl<'a> Walker<'a> {
                     .child_by_field_name("function")
                     .and_then(|f| self.callee(f))
                 {
+                    if self.contracts(node, &name, &object, &args, scope) {
+                        return;
+                    }
                     let first = self.string_value(args.first().copied());
                     // tests: describe("…", …), it.only("…", …)
                     let test_fn = match &object {
@@ -933,7 +1140,8 @@ store.dispatch({ type: "cart/added" });
         assert_eq!(kinds(&x, "ReceiptForm"), ["component"]);
         assert_eq!(kinds(&x, "GET /health"), ["route"]);
         assert_eq!(kinds(&x, "ReceiptService > creates a receipt"), ["test"]);
-        assert_eq!(kinds(&x, "customersRouter.upsert"), ["method"]);
+        assert_eq!(kinds(&x, "RPC customersRouter.upsert"), ["route"]);
+        assert!(kinds(&x, "RPC customersRouter.label").is_empty());
         assert!(kinds(&x, "customersRouter.label").is_empty());
         let has = |k: &str, t: &str| x.edges.iter().any(|e| e.kind == k && e.target == t);
         assert!(has("import", "default"));

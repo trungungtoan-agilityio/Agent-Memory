@@ -59,9 +59,15 @@ pub fn path_key(path: &str) -> String {
     format!("/{}", segs.join("/"))
 }
 
-/// `POST /receipts/:id` → ("POST", "/receipts/{}").
+/// `POST /receipts/:id` → ("POST", "/receipts/{}"); `RPC invoice.list` →
+/// ("RPC", "/invoice/list"); `GQL checkout_complete` → ("GQL", "/checkoutcomplete").
 pub fn route_key(name: &str) -> Option<(String, String)> {
     let (m, p) = name.split_once(' ')?;
+    match m {
+        "RPC" => return Some((m.into(), format!("/{}", p.replace('.', "/").to_lowercase()))),
+        "GQL" => return Some((m.into(), format!("/{}", p.replace('_', "").to_lowercase()))),
+        _ => {}
+    }
     if !p.starts_with('/') {
         return None;
     }
@@ -71,9 +77,13 @@ pub fn route_key(name: &str) -> Option<(String, String)> {
 /// How well a request meets a route: 2 same path, 1 one path ends with the
 /// other (a base URL or `/api` prefix on one side), 0 no match.
 pub fn score(route: &(String, String), request: &(String, String)) -> u8 {
-    let method_ok =
-        route.0 == request.0 || matches!(route.0.as_str(), "ANY" | "ALL") || request.0 == "ANY";
-    if !method_ok || route.0 == "PAGE" {
+    // RPC, GraphQL and screens only meet their own kind; HTTP methods meet ANY
+    let contract = |m: &str| matches!(m, "RPC" | "GQL" | "PAGE");
+    let method_ok = route.0 == request.0
+        || (!contract(&route.0)
+            && !contract(&request.0)
+            && (matches!(route.0.as_str(), "ANY" | "ALL") || request.0 == "ANY"));
+    if !method_ok {
         return 0;
     }
     if route.1 == request.1 {
@@ -85,6 +95,82 @@ pub fn score(route: &(String, String), request: &(String, String)) -> u8 {
         return 1;
     }
     0
+}
+
+/// Root fields of the operations in a GraphQL document (fragments skipped):
+/// `query R { receipts { id } me { name } }` → [("query", "receipts"), ("query", "me")].
+pub fn graphql_fields(doc: &str) -> Vec<(String, String)> {
+    // tokens: punctuation and words; comments dropped
+    let mut toks: Vec<String> = Vec::new();
+    let mut word = String::new();
+    for line in doc.lines() {
+        for c in line.split('#').next().unwrap_or("").chars() {
+            if c.is_alphanumeric() || c == '_' || c == '.' || c == '$' {
+                word.push(c);
+            } else {
+                if !word.is_empty() {
+                    toks.push(std::mem::take(&mut word));
+                }
+                if "{}():".contains(c) {
+                    toks.push(c.to_string());
+                }
+            }
+        }
+        if !word.is_empty() {
+            toks.push(std::mem::take(&mut word));
+        }
+    }
+    let mut out = Vec::new();
+    let (mut depth, mut paren) = (0usize, 0usize);
+    let mut header: Vec<String> = Vec::new();
+    let mut op = String::from("query");
+    let mut skip = false;
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i].as_str();
+        if paren > 0 {
+            match t {
+                "(" => paren += 1,
+                ")" => paren -= 1,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match t {
+            "(" => paren = 1,
+            "{" => {
+                if depth == 0 {
+                    skip = header.first().is_some_and(|h| h == "fragment");
+                    op = header.first().cloned().unwrap_or_else(|| "query".into());
+                    header.clear();
+                }
+                depth += 1;
+            }
+            "}" => depth = depth.saturating_sub(1),
+            ":" => {}
+            w if depth == 0 => header.push(w.to_string()),
+            w if depth == 1 && !skip => {
+                if w.starts_with("...") || w == "on" {
+                    // a spread: skip its name
+                    if w == "..." || w == "on" {
+                        i += 1;
+                    }
+                } else if toks.get(i + 1).map(String::as_str) == Some(":") {
+                    // alias: the field follows
+                    if let Some(f) = toks.get(i + 2) {
+                        out.push((op.clone(), f.clone()));
+                    }
+                    i += 2;
+                } else {
+                    out.push((op.clone(), w.to_string()));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Next.js routes from where a file lives (App Router `page`/`route` files,
@@ -239,6 +325,40 @@ mod tests {
             score(&r, &("POST".into(), "/{}".into())),
             0,
             "one segment is too little"
+        );
+    }
+
+    #[test]
+    fn graphql_documents_and_contract_keys() {
+        let doc = "`query Receipts($id: ID!) { receipts(first: 10) { id total } me { ...User } }
+fragment User on User { name }
+mutation { pay: payReceipt(id: 1) { ok } }`";
+        let f: Vec<String> = graphql_fields(doc)
+            .into_iter()
+            .map(|(o, f)| format!("{o} {f}"))
+            .collect();
+        assert_eq!(f, ["query receipts", "query me", "mutation payReceipt"]);
+        assert_eq!(
+            route_key("RPC invoice.paymentStatus").unwrap().1,
+            "/invoice/paymentstatus"
+        );
+        assert_eq!(
+            route_key("GQL checkout_complete"),
+            route_key("GQL checkoutComplete")
+        );
+        let gql = route_key("GQL receipts").unwrap();
+        assert_eq!(score(&gql, &route_key("GQL receipts").unwrap()), 2);
+        assert_eq!(
+            score(&("ANY".into(), "/receipts".into()), &gql),
+            0,
+            "a contract never meets an HTTP route"
+        );
+        assert_eq!(
+            score(
+                &("PAGE".into(), "/receipts".into()),
+                &("PAGE".into(), "/receipts".into())
+            ),
+            2
         );
     }
 

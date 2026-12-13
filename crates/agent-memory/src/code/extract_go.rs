@@ -270,9 +270,27 @@ impl<'a> Go<'a> {
                     "method",
                     exported(&name),
                     node,
-                    sig,
+                    sig.clone(),
                     doc,
                 );
+                // gqlgen: func (r *queryResolver) Receipts(ctx) … is the GraphQL field "receipts"
+                let r = recv.to_lowercase();
+                if ["queryresolver", "mutationresolver", "subscriptionresolver"]
+                    .iter()
+                    .any(|k| r.ends_with(k))
+                {
+                    let route = self.out.symbol(
+                        None,
+                        &format!("GQL {}", lower_first(&name)),
+                        None,
+                        "route",
+                        false,
+                        node,
+                        sig,
+                        String::new(),
+                    );
+                    self.out.edge(Some(route), "handles", &name, node, None);
+                }
                 if let Some(b) = node.child_by_field_name("body") {
                     self.visit(b, Some(idx));
                 }

@@ -68,6 +68,23 @@ fn exported(name: &str) -> bool {
     !name.starts_with('_')
 }
 
+/// checkout_complete → checkoutComplete
+fn camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut up = false;
+    for c in s.chars() {
+        if c == '_' {
+            up = !out.is_empty();
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn is_pascal(s: &str) -> bool {
     s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
         && s.chars().any(|c| c.is_ascii_lowercase())
@@ -278,7 +295,7 @@ impl<'a> Py<'a> {
                             }
                         }
                         let sig = first_line(self.out.text(node));
-                        self.out.symbol(
+                        let var = self.out.symbol(
                             None,
                             &name,
                             None,
@@ -288,6 +305,29 @@ impl<'a> Py<'a> {
                             sig,
                             String::new(),
                         );
+                        // GraphQL documents in strings: MUTATION = """mutation checkoutComplete(...) { ... }"""
+                        let doc = a
+                            .child_by_field_name("right")
+                            .filter(|r| r.kind() == "string")
+                            .and_then(|r| self.url_text(r));
+                        if let Some(doc) = doc {
+                            let t = doc.trim_start();
+                            if ["query", "mutation", "subscription", "fragment", "{"]
+                                .iter()
+                                .any(|p| t.starts_with(p))
+                                && t.contains("{")
+                            {
+                                for (_, f) in super::api::graphql_fields(t) {
+                                    self.out.edge(
+                                        Some(var),
+                                        "request",
+                                        &format!("GQL {f}"),
+                                        node,
+                                        None,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 self.visit_children(node, scope, in_class);
@@ -322,8 +362,75 @@ impl<'a> Py<'a> {
                     }
                 }
             }
+            let gql = matches!(name.as_str(), "Query" | "Mutation" | "Subscription")
+                || ["Queries", "Mutations", "Subscriptions"]
+                    .iter()
+                    .any(|s| name.ends_with(s));
+            let mut fields: Vec<(String, usize)> = Vec::new();
+            if let (true, Some(body)) = (gql, def.child_by_field_name("body")) {
+                // graphene: checkout_complete = CheckoutComplete.Field(); receipts = graphene.List(Receipt)
+                for st in Out::named(body) {
+                    let Some(a) = st.named_child(0).filter(|a| {
+                        st.kind() == "expression_statement" && a.kind() == "assignment"
+                    }) else {
+                        continue;
+                    };
+                    let (Some(l), Some(r)) = (
+                        a.child_by_field_name("left")
+                            .filter(|l| l.kind() == "identifier"),
+                        a.child_by_field_name("right"),
+                    ) else {
+                        continue;
+                    };
+                    if r.kind() != "call" {
+                        continue;
+                    }
+                    let field = self.out.text(l).to_string();
+                    let sig = first_line(self.out.text(st));
+                    let route = self.out.symbol(
+                        None,
+                        &format!("GQL {}", camel(&field)),
+                        None,
+                        "route",
+                        false,
+                        st,
+                        sig,
+                        String::new(),
+                    );
+                    if let Some(f) = r
+                        .child_by_field_name("function")
+                        .filter(|f| f.kind() == "attribute")
+                    {
+                        let obj = f
+                            .child_by_field_name("object")
+                            .map(|o| self.out.text(o).to_string())
+                            .unwrap_or_default();
+                        if is_pascal(&obj) {
+                            self.out.edge(Some(route), "handles", &obj, f, None);
+                        }
+                    }
+                    fields.push((field, route));
+                }
+            }
             if let Some(body) = def.child_by_field_name("body") {
                 self.visit_children(body, Some(idx), true);
+            }
+            if gql {
+                // resolve_<field> methods, and strawberry's @strawberry.field / .mutation methods
+                let methods: Vec<String> = self
+                    .out
+                    .symbols
+                    .iter()
+                    .filter(|s| s.parent == Some(idx) && s.kind == "method")
+                    .map(|s| s.name.clone())
+                    .collect();
+                for m in methods {
+                    if let Some(f) = m.strip_prefix("resolve_") {
+                        if let Some((_, route)) = fields.iter().find(|(x, _)| x == f) {
+                            self.out.edge(Some(*route), "handles", &m, outer, None);
+                        }
+                    }
+                }
             }
             return Some(idx);
         }
@@ -355,6 +462,40 @@ impl<'a> Py<'a> {
 
     /// `@router.post("/x")`, `@app.route("/x", methods=["POST"])`.
     fn route_decorator(&mut self, d: Node, def: Node, handler: usize) {
+        // strawberry: @strawberry.field / .mutation on a method of Query, Mutation, …
+        let dt = self.out.text(d).trim_start_matches('@').trim();
+        if [
+            "strawberry.field",
+            "strawberry.mutation",
+            "strawberry.subscription",
+        ]
+        .iter()
+        .any(|p| dt.starts_with(p))
+        {
+            let in_gql = self.out.symbols[handler].parent.is_some_and(|p| {
+                let c = &self.out.symbols[p].name;
+                matches!(c.as_str(), "Query" | "Mutation" | "Subscription")
+                    || ["Queries", "Mutations", "Subscriptions"]
+                        .iter()
+                        .any(|s| c.ends_with(s))
+            });
+            if in_gql {
+                let m = self.out.symbols[handler].name.clone();
+                let sig = first_line(dt);
+                let route = self.out.symbol(
+                    None,
+                    &format!("GQL {}", camel(&m)),
+                    None,
+                    "route",
+                    false,
+                    def,
+                    sig,
+                    String::new(),
+                );
+                self.out.edge(Some(route), "handles", &m, d, None);
+            }
+            return;
+        }
         let Some(call) = d.named_child(0).filter(|c| c.kind() == "call") else {
             return;
         };
@@ -605,5 +746,27 @@ def test_refund():
         assert!(
             has("handles", "pay") && has("handles", "refund") && has("handles", "create_receipt")
         );
+    }
+
+    #[test]
+    fn graphql_documents_in_strings() {
+        let mut q = tree_sitter::Parser::new();
+        q.set_language(&tree_sitter_python::LANGUAGE.into())
+            .unwrap();
+        let g = r#"MUTATION = """
+mutation checkoutComplete($id: ID!) {
+  checkoutComplete(id: $id) { order { id } }
+}
+"""
+NOT_GQL = "query string"
+"#;
+        let y = extract_py(&q.parse(g, None).unwrap(), g.as_bytes());
+        let reqs: Vec<&str> = y
+            .edges
+            .iter()
+            .filter(|e| e.kind == "request")
+            .map(|e| e.target.as_str())
+            .collect();
+        assert_eq!(reqs, ["GQL checkoutComplete"]);
     }
 }

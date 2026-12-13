@@ -44,3 +44,13 @@ Most of midday's requests go to outside APIs (GitHub, banking providers, fonts) 
 - `package:lichess_mobile/…` imports linked: 5,341 / 5,345.
 - Before skipping generated localization files (`lib/l10n/l10n_<locale>.dart`, ~50 languages × ~2,250 getters) the index had 135k symbols; after: 13.7k.
 - `agent-memory impact BoardEditorScreen` → 8 direct uses, 7 indirect, 8 test files.
+
+## API contracts (P1.6)
+
+| Repository | What | Found | Linked |
+|---|---|---|---|
+| midday | tRPC procedures / client calls | 253 / 787 | 778 of 787 calls |
+| midday | OpenAPI `createRoute` routes | ~160 | — |
+| saleor | GraphQL fields (graphene) / documents in tests | 448 / 1,464 | 1,440 of 1,464 |
+
+`agent-memory impact CheckoutComplete` (saleor) → `GQL checkoutComplete` and the test files whose GraphQL documents call it (0.5 s).

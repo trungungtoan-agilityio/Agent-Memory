@@ -410,7 +410,8 @@ fn object_member_functions_are_methods() {
         "src/trpc/routers/customers.ts".into(),
         "export const customersRouter = createTRPCRouter({\n  upsert: protectedProcedure.input(s).mutation(async ({ input }) => save(input)),\n  label: \"x\",\n});\n".into(),
     )]);
-    assert_eq!(kinds(&code.index, "customersRouter.upsert"), ["method"]);
+    // a tRPC procedure is a route now (P1.6); a plain value is nothing
+    assert_eq!(kinds(&code.index, "RPC customersRouter.upsert"), ["route"]);
     assert!(kinds(&code.index, "customersRouter.label").is_empty());
 }
 
@@ -851,4 +852,107 @@ fn impact_of_a_branch_diff() {
     // nothing changed
     let none = diff_impact(&code, "HEAD", &[], 2);
     assert!(format_markdown(&none).contains("No indexed code changed"));
+}
+
+#[test]
+fn api_contracts_trpc_openapi_graphql() {
+    let files: Vec<(String, String)> = [
+        (
+            "api/src/trpc/routers/invoice.ts",
+            "import { getInvoices } from \"../../db/invoices\";\nexport const invoiceRouter = createTRPCRouter({\n  list: protectedProcedure.query(async ({ ctx }) => getInvoices(ctx.db)),\n  paymentStatus: protectedProcedure.input(z.object({})).mutation(async () => markPaid()),\n});\n",
+        ),
+        (
+            "api/src/trpc/routers/_app.ts",
+            "import { invoiceRouter } from \"./invoice\";\nexport const appRouter = createTRPCRouter({ invoice: invoiceRouter });\n",
+        ),
+        ("api/src/db/invoices.ts", "export function getInvoices(db: Db) { return db.select(); }\nexport function markPaid() {}\n"),
+        (
+            "api/src/rest/teams.ts",
+            "export const listTeams = createRoute({ method: \"get\", path: \"/teams/{id}\", summary: \"Teams\" });\napp.openapi(listTeams, handler);\n",
+        ),
+        (
+            "api/src/graphql/resolvers.ts",
+            "export const resolvers = {\n  Query: { receipts: listReceipts },\n  Mutation: { payReceipt(_p, args) { return pay(args.id); } },\n};\n",
+        ),
+        (
+            "web/src/invoices.tsx",
+            "export function Invoices() {\n  const { data } = useQuery(trpc.invoice.list.queryOptions());\n  const pay = useMutation(trpc.invoice.paymentStatus.mutationOptions());\n  return null;\n}\n",
+        ),
+        (
+            "web/src/receipts.ts",
+            "const Q = gql`query R { receipts(first: 5) { id } }`;\nexport const PAY = gql`mutation P($id: ID!) { payReceipt(id: $id) { ok } }`;\nexport const teams = () => fetch(`${API}/teams/${id}`);\n",
+        ),
+        (
+            "shop/graphql/checkout.py",
+            "import graphene\n\nclass CheckoutMutations(graphene.ObjectType):\n    checkout_complete = CheckoutComplete.Field()\n\nclass Query(graphene.ObjectType):\n    orders = graphene.List(Order)\n\n    def resolve_orders(self, info):\n        return []\n\n@strawberry.type\nclass Mutation:\n    @strawberry.mutation\n    def refund_order(self, id: int) -> bool:\n        return True\n",
+        ),
+        ("shop/graphql/mutations.py", "class CheckoutComplete(BaseMutation):\n    pass\n"),
+        ("svc/graph/schema.resolvers.go", "package graph\n\nfunc (r *queryResolver) Shipments(ctx context.Context) ([]*Shipment, error) { return nil, nil }\n"),
+        (
+            "mobile/lib/queries.ts",
+            "export const C = gql`mutation { checkoutComplete(id: 1) { ok } orders { id } shipments { id } refundOrder(id: 2) }`;\n",
+        ),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let code = service(&files);
+    let idx = &code.index;
+    let callers = |route: &str| -> Vec<String> {
+        code.info(route, 30)
+            .first()
+            .map(|i| {
+                i.used_by
+                    .iter()
+                    .filter(|u| u.0 == "request")
+                    .map(|u| format!("{}:{}", u.2, u.1))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // tRPC: mounted at appRouter.invoice
+    assert_eq!(kinds(idx, "RPC invoiceRouter.list"), ["route"]);
+    assert_eq!(
+        callers("RPC invoiceRouter.list"),
+        ["web/src/invoices.tsx:Invoices"]
+    );
+    assert_eq!(
+        callers("RPC invoiceRouter.paymentStatus"),
+        ["web/src/invoices.tsx:Invoices"]
+    );
+    // changing the query behind it reaches the page
+    let r = impact_of(idx, &resolve_targets(idx, "getInvoices"), 3);
+    assert!(r.routes.iter().any(|x| x.0 == "RPC invoiceRouter.list"));
+    assert!(
+        r.files.contains(&"web/src/invoices.tsx".to_string()),
+        "{}",
+        format_impact(&r)
+    );
+    // OpenAPI createRoute
+    assert_eq!(callers("GET /teams/{id}"), ["web/src/receipts.ts:teams"]);
+    // GraphQL: Apollo resolvers, graphene fields and resolve_*, strawberry, gqlgen
+    assert_eq!(callers("GQL receipts"), ["web/src/receipts.ts:(file)"]);
+    assert_eq!(callers("GQL payReceipt"), ["web/src/receipts.ts:PAY"]);
+    for (route, handler) in [
+        ("GQL checkoutComplete", "CheckoutComplete"),
+        ("GQL orders", "resolve_orders"),
+        ("GQL refundOrder", "refund_order"),
+        ("GQL shipments", "Shipments"),
+    ] {
+        let info = &code.info(route, 30)[0];
+        assert!(
+            info.uses
+                .iter()
+                .any(|u| u.0 == "handles" && u.1 == handler && u.2.is_some()),
+            "{route}: {:?}",
+            info.uses
+        );
+        assert!(
+            info.used_by
+                .iter()
+                .any(|u| u.0 == "request" && u.2 == "mobile/lib/queries.ts"),
+            "{route}: {:?}",
+            info.used_by
+        );
+    }
 }

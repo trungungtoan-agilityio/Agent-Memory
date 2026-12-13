@@ -503,6 +503,35 @@ impl CodeIndex {
                 update.execute(params![fid, sid, id])?;
             }
             // requests meet routes by method and path (best match; ties: the first)
+            // tRPC: `items: itemsRouter` inside appRouter mounts itemsRouter at "items"
+            let mounts: HashMap<String, (String, String)> = {
+                let mut st = self.db.prepare(
+                    "SELECT target, module FROM edges WHERE kind = 'mount' AND module IS NOT NULL",
+                )?;
+                let rows =
+                    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                rows.filter_map(|r| r.ok())
+                    .filter_map(|(child, at)| {
+                        at.split_once('.')
+                            .map(|(p, k)| (child, (p.to_string(), k.to_string())))
+                    })
+                    .collect()
+            };
+            let rpc_path = |var: &str, key: &str| -> String {
+                let mut parts = vec![key.to_string()];
+                let mut cur = var.to_string();
+                for _ in 0..16 {
+                    match mounts.get(&cur) {
+                        Some((parent, k)) => {
+                            parts.push(k.clone());
+                            cur = parent.clone();
+                        }
+                        None => break,
+                    }
+                }
+                parts.reverse();
+                parts.join(".")
+            };
             let routes: Vec<(i64, i64, (String, String))> = {
                 let mut st = self
                     .db
@@ -515,7 +544,13 @@ impl CodeIndex {
                     ))
                 })?;
                 rows.filter_map(|r| r.ok())
-                    .filter_map(|(id, f, n)| super::api::route_key(&n).map(|k| (id, f, k)))
+                    .filter_map(|(id, f, n)| {
+                        let n = match n.strip_prefix("RPC ").and_then(|p| p.split_once('.')) {
+                            Some((var, key)) => format!("RPC {}", rpc_path(var, key)),
+                            None => n,
+                        };
+                        super::api::route_key(&n).map(|k| (id, f, k))
+                    })
                     .collect()
             };
             for (id, _, kind, target, _) in &edges {
