@@ -20,6 +20,26 @@ pub struct Settings {
     pub guard: GuardSettings,
     pub code_map: CodeMapSettings,
     pub workspace: WorkspaceSettings,
+    pub github: GithubSettings,
+}
+
+/// GitHub pull requests and issues (`agent-memory github sync`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubSettings {
+    /// Issues with these labels become bug items.
+    pub bug_labels: Vec<String>,
+    /// Sync at session start (at most every 5 minutes per repository).
+    pub auto_sync: bool,
+}
+
+impl Default for GithubSettings {
+    fn default() -> Self {
+        GithubSettings {
+            bug_labels: vec!["bug".into()],
+            auto_sync: false,
+        }
+    }
 }
 
 /// Repositories of one product. The team lists them (`repos`: `acme/shop-api`,
@@ -76,6 +96,7 @@ impl Default for Settings {
             guard: GuardSettings::default(),
             code_map: CodeMapSettings::default(),
             workspace: WorkspaceSettings::default(),
+            github: GithubSettings::default(),
         }
     }
 }
