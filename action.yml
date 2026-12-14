@@ -16,6 +16,9 @@ inputs:
   version:
     description: agent-memory release to install (a tag such as v0.2.0, checked against its SHA256SUMS), or "source" to build these sources with cargo. Default - the tag this action is used at (uses ...@v0.2.0), else source.
     default: ""
+  comment-author:
+    description: Login whose comment is updated (the token's user; github-actions[bot] for the default token)
+    default: github-actions[bot]
   github-token:
     description: Token used to comment
     default: ${{ github.token }}
@@ -67,12 +70,19 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         PR: ${{ github.event.pull_request.number }}
         REPORT: ${{ steps.impact.outputs.report }}
+        AUTHOR: ${{ inputs.comment-author }}
       run: |
-        set -euo pipefail
+        set -uo pipefail
+        # only our own comment is updated (another user could post the marker too, #34)
         id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-          --jq '.[] | select(.body | startswith("<!-- agent-memory:impact -->")) | .id' | head -n 1)"
+          --jq ".[] | select(.user.login == \"$AUTHOR\" and (.body | startswith(\"<!-- agent-memory:impact -->\"))) | .id" 2>/dev/null | head -n 1)"
         if [ -n "$id" ]; then
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$REPORT" >/dev/null
         else
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$REPORT" >/dev/null
         fi
+        # a pull request from a fork gets a read-only token: keep the report in the job summary, do not fail (#34)
+        if [ $? -ne 0 ]; then
+          echo "::warning::agent-memory could not comment (read-only token, e.g. a pull request from a fork); the report is in the job summary."
+        fi
+        exit 0

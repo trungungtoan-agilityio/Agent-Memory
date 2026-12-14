@@ -34,14 +34,50 @@ fn short(id: &str) -> String {
 }
 
 /// Does `wanted` (`acme/shop-api`, a URL, or `shop-api`) name the repository at `root`?
+/// The origin URL from `.git/config` without starting git (#34); git for linked worktrees.
+fn origin_of(root: &Path) -> String {
+    if let Ok(cfg) = std::fs::read_to_string(root.join(".git").join("config")) {
+        let mut in_origin = false;
+        for l in cfg.lines() {
+            let t = l.trim();
+            if t.starts_with('[') {
+                in_origin = t == "[remote \"origin\"]";
+            } else if in_origin {
+                if let Some(u) = t
+                    .strip_prefix("url")
+                    .map(|r| r.trim_start())
+                    .and_then(|r| r.strip_prefix('='))
+                {
+                    return u.trim().to_string();
+                }
+            }
+        }
+        return String::new();
+    }
+    repo_id(root)
+}
+
 fn names(wanted: &str, root: &Path) -> bool {
     let w = norm(wanted);
-    let id = norm(&repo_id(root));
+    if !w.contains('/') {
+        let folder = root
+            .file_name()
+            .map(|f| f.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        return folder == w;
+    }
+    let id = norm(&origin_of(root));
     let folder = root
         .file_name()
         .map(|f| f.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    id == w || id.ends_with(&format!("/{w}")) || (!w.contains('/') && folder == w)
+    // owner/name or a URL: the remote must end with it; a bare name: the folder's name
+    // only (`api` must not match every repository called .../api, #34)
+    if w.contains('/') {
+        id == w || id.ends_with(&format!("/{w}"))
+    } else {
+        folder == w
+    }
 }
 
 /// Git working trees among `dirs` and their direct sub-folders.
@@ -63,7 +99,27 @@ fn candidates(dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 /// The workspace of the repository at `root`: itself first, then each listed
 /// repository found next to it or in the person's `workspace.paths`.
+/// Cached for a minute (#34): search and impact ask more than once per call.
 pub fn members(root: &Path) -> Vec<Member> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    type Members = Mutex<HashMap<PathBuf, (Instant, Vec<Member>)>>;
+    static CACHE: OnceLock<Members> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((at, m)) = cache.lock().ok().and_then(|c| c.get(root).cloned()) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return m;
+        }
+    }
+    let m = members_uncached(root);
+    if let Ok(mut c) = cache.lock() {
+        c.insert(root.to_path_buf(), (Instant::now(), m.clone()));
+    }
+    m
+}
+
+fn members_uncached(root: &Path) -> Vec<Member> {
     let root = git_top_level(root).unwrap_or_else(|| root.to_path_buf());
     let me = Member {
         name: short(&repo_id(&root)),
@@ -150,9 +206,11 @@ pub fn where_everywhere(
     kinds: &[String],
     include_tests: bool,
 ) -> Vec<SymbolRow> {
-    let mut all = code.where_is(query, limit, kinds, include_tests);
+    let all = code.where_is(query, limit, kinds, include_tests);
     let terms = code.expand(query).terms;
+    let mut others_hits: Vec<Vec<SymbolRow>> = Vec::new();
     for (m, other) in open_others(code) {
+        let mut mine = Vec::new();
         let mut hits = other.where_is(query, limit, kinds, include_tests);
         if !terms.is_empty() {
             let opts = WhereOptions {
@@ -169,16 +227,27 @@ pub fn where_everywhere(
         }
         for mut h in hits {
             h.path = format!("{}:{}", m.name, h.path);
-            all.push(h);
+            mine.push(h);
         }
+        others_hits.push(mine);
     }
-    all.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    all.truncate(limit);
-    all
+    // scores of different indexes do not compare (#34): take results by rank,
+    // in turn from each repository, this one first
+    let mut lists: Vec<Vec<SymbolRow>> = vec![all];
+    lists.extend(others_hits);
+    let mut merged = Vec::new();
+    let mut rank = 0;
+    while merged.len() < limit && lists.iter().any(|l| rank < l.len()) {
+        for l in &lists {
+            if let Some(h) = l.get(rank) {
+                if merged.len() < limit {
+                    merged.push(h.clone());
+                }
+            }
+        }
+        rank += 1;
+    }
+    merged
 }
 
 /// A request in another repository that calls one of the routes a change reaches.
