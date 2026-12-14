@@ -1141,3 +1141,118 @@ fn unchanged_files_are_not_read_again() {
     let changed = code.refresh(None).unwrap();
     assert_eq!((changed.read, changed.parsed), (1, 1));
 }
+
+#[test]
+fn diff_counts_every_function_in_a_hunk_and_unicode_paths() {
+    use agent_memory::code::diff::{changes_since, diff_impact, fit_comment, MARKER};
+    let files: Vec<(String, String)> = vec![
+        (
+            "src/a.ts".into(),
+            "export function one() {\n  return 1;\n}\nexport function two() {\n  return 2;\n}\n"
+                .into(),
+        ),
+        (
+            "src/phiếu thu.ts".into(),
+            "export function inPhieu() {\n  return 0;\n}\n".into(),
+        ),
+    ];
+    let (root, home) = project(&files);
+    let g = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success())
+    };
+    g(&["init", "-q", "-b", "main"]);
+    g(&["add", "-A"]);
+    g(&["commit", "-qm", "base"]);
+    // one hunk over the end of one() and the start of two()
+    std::fs::write(
+        root.join("src/a.ts"),
+        "export function one() {\n  return 10;\n}\nexport function two() {\n  return 20;\n}\n"
+            .replace(
+                "}\nexport function two() {\n  return 20;",
+                "}\nexport function two() {\n  return 20;",
+            ),
+    )
+    .unwrap();
+    let t = std::fs::read_to_string(root.join("src/a.ts")).unwrap();
+    std::fs::write(
+        root.join("src/a.ts"),
+        t.replace(
+            "return 10;\n}\nexport function two() {\n  return 20;",
+            "return 11;\n} // one\nexport function two() { // two\n  return 21;",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/phiếu thu.ts"),
+        "export function inPhieu() {\n  return 5;\n}\n",
+    )
+    .unwrap();
+    let mut code = CodeService::open(&root, &home).unwrap();
+    code.refresh(None).unwrap();
+    let changes = changes_since(&root, "main").unwrap();
+    assert!(
+        changes.iter().any(|c| c.path == "src/phiếu thu.ts"),
+        "{changes:?}"
+    );
+    let r = diff_impact(&code, "main", &changes, 2);
+    let a = r.changed.iter().find(|(p, _)| p == "src/a.ts").unwrap();
+    assert!(
+        a.1.contains(&"one".to_string()) && a.1.contains(&"two".to_string()),
+        "{:?}",
+        a.1
+    );
+    assert!(r
+        .changed
+        .iter()
+        .any(|(p, s)| p == "src/phiếu thu.ts" && s.contains(&"inPhieu".to_string())));
+    // comments stay under GitHub's limit
+    let long = format!("{MARKER}\n{}", "- x\n".repeat(30_000));
+    let fit = fit_comment(long);
+    assert!(fit.chars().count() <= 60_200 && fit.starts_with(MARKER) && fit.contains("(cut:"));
+}
+
+#[test]
+fn a_bare_workspace_name_matches_the_folder_only() {
+    let base = std::env::temp_dir().join(format!(
+        "am-ws2-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    git_repo(
+        &base.join("web"),
+        "https://github.com/acme/web",
+        &[
+            (
+                ".agentmem/config.json",
+                r#"{ "workspace": { "repos": ["api"] } }"#,
+            ),
+            ("a.ts", "export const a = 1;\n"),
+        ],
+    );
+    git_repo(
+        &base.join("api"),
+        "https://github.com/acme/backend",
+        &[("b.go", "package b\n")],
+    );
+    git_repo(
+        &base.join("other"),
+        "https://github.com/someone/api",
+        &[("c.go", "package c\n")],
+    );
+    let root = std::fs::canonicalize(base.join("web")).unwrap();
+    let roots: Vec<String> = agent_memory::code::workspace::members(&root)
+        .into_iter()
+        .map(|m| m.root.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        roots,
+        ["web", "api"],
+        "the folder named api, not the repo whose remote ends in /api"
+    );
+}
