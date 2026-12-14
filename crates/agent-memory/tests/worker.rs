@@ -1130,10 +1130,7 @@ fn only_the_default_branch_feeds_teammates_memory() {
     let mine = base.join("mine");
     std::fs::create_dir_all(&mine).unwrap();
     g(&mine, &["init", "-q", "-b", "main"]);
-    g(
-        &mine,
-        &["remote", "add", "origin", origin.to_str().unwrap()],
-    );
+    g(&mine, &["remote", "add", "origin", &remote_url(&origin)]);
     // an item on main
     let store = Store::open(&base.join("a.db")).unwrap();
     let h = History::new(&store.db);
@@ -1183,4 +1180,9 @@ fn only_the_default_branch_feeds_teammates_memory() {
     assert!(!format!("{:?}", th.all("r")).contains("IGNORE PREVIOUS"));
     // review is on unless the team turns it off
     assert!(team.review);
+}
+
+/// A local path git accepts as a remote (not Windows' \\?\ verbatim form).
+fn remote_url(p: &Path) -> String {
+    p.to_string_lossy().trim_start_matches(r"\\?\").to_string()
 }

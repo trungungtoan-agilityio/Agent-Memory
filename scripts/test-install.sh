@@ -15,10 +15,13 @@ printf '#!/bin/sh\necho fake agent-memory\n' > "$work/rel/v9.9.9/$asset"
 (cd "$work/rel/v9.9.9" && { sha256sum "$asset" 2>/dev/null || shasum -a 256 "$asset"; } > SHA256SUMS)
 printf '#!/bin/sh\necho tampered\n' > "$work/rel/v9.9.8/$asset"
 echo "0000000000000000000000000000000000000000000000000000000000000000  $asset" > "$work/rel/v9.9.8/SHA256SUMS"
-port=$((20000 + $$ % 20000))
-node -e "require('http').createServer((q,s)=>{const f=require('path').join(process.argv[1],decodeURIComponent(q.url));require('fs').readFile(f,(e,d)=>{if(e){s.statusCode=404;s.end()}else s.end(d)})}).listen($port)" "$work/rel" &
+# a static server on a free port (the OS picks it), written to a file once listening
+node -e "const s=require('http').createServer((q,r)=>{const f=require('path').join(process.argv[1],decodeURIComponent(q.url));require('fs').readFile(f,(e,d)=>{if(e){r.statusCode=404;r.end()}else r.end(d)})});s.listen(0,'127.0.0.1',()=>require('fs').writeFileSync(process.argv[2],String(s.address().port)))" "$work/rel" "$work/port" &
 server=$!
-sleep 1
+i=0
+while [ ! -s "$work/port" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+port="$(cat "$work/port")"
+[ -n "$port" ] || { echo "FAIL: the fake release server did not start"; exit 1; }
 export AGENT_MEMORY_RELEASES_URL="http://127.0.0.1:$port"
 # no cargo on PATH: a refused download must fail, not build
 for t in sh curl awk sed head cut sha256sum shasum chmod mv rm mkdir cat uname dirname; do
