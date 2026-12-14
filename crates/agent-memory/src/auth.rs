@@ -14,14 +14,15 @@ pub fn token_path(home: &Path) -> PathBuf {
 /// 32 random bytes as hex.
 pub fn new_token() -> String {
     let mut bytes = [0u8; 32];
-    let mut filled = false;
     #[cfg(unix)]
-    {
+    let filled = {
         use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            filled = f.read_exact(&mut bytes).is_ok();
-        }
-    }
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .is_ok()
+    };
+    #[cfg(not(unix))]
+    let filled = false;
     if !filled {
         // RandomState is seeded from the OS (BCryptGenRandom on Windows)
         use std::hash::{BuildHasher, Hasher};
