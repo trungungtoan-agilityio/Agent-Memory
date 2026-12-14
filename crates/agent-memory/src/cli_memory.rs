@@ -79,7 +79,11 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                     .ok()
                     .and_then(|v| serde_json::to_string_pretty(&v).ok())
                     .unwrap_or(stats);
-                println!("worker: running on http://127.0.0.1:{}\n{pretty}", s.port);
+                let token = crate::auth::read_token().unwrap_or_default();
+                println!(
+                    "worker: running on http://127.0.0.1:{}\nviewer: http://127.0.0.1:{}/#token={token}\n{pretty}",
+                    s.port, s.port
+                );
             }
         }
         "context" => {

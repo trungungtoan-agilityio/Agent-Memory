@@ -58,6 +58,8 @@ pub struct Ingest {
     /// Called at session start with the working tree (git sync, team import).
     pub on_session_start: Option<SessionStartHook>,
     warned: Mutex<HashMap<String, HashSet<String>>>,
+    /// where transcripts may be read from (default: Claude Code's projects folder)
+    pub transcripts: Option<PathBuf>,
     /// teammates' presence per working tree, read at most once a minute
     presence: Mutex<HashMap<PathBuf, (std::time::Instant, Vec<crate::memory::presence::Presence>)>>,
     placed: Mutex<HashMap<String, i64>>,
@@ -81,6 +83,7 @@ impl Ingest {
             processor,
             on_session_start: None,
             warned: Mutex::new(HashMap::new()),
+            transcripts: None,
             presence: Mutex::new(HashMap::new()),
             placed: Mutex::new(HashMap::new()),
         }
@@ -143,6 +146,14 @@ impl Ingest {
 
     fn read_transcript(&self, store: &Store, session: &str, path: Option<&str>) -> usize {
         let Some(path) = path else { return 0 };
+        // only Claude Code's own transcripts, never a path of the caller's choosing (#27)
+        let dir = self
+            .transcripts
+            .clone()
+            .or_else(crate::auth::transcripts_dir);
+        if !crate::auth::transcript_allowed(path, dir.as_deref()) {
+            return 0;
+        }
         let from = store
             .get_session(session)
             .map(|s| s.transcript_offset)

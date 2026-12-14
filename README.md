@@ -239,6 +239,8 @@ Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGEN
 
 ## Privacy
 
+- **The local worker only answers its own clients**: it listens on 127.0.0.1 and, at every start, makes a random token kept in `~/.agent-memory/worker.token` (readable by you only); hooks, MCP and the CLI send it. Requests without it, from another `Host` or `Origin`, or POSTs that are not JSON are refused, so a web page cannot write events or read memory. The viewer link with the token is printed by `agent-memory status`. Hooks can only make the worker read Claude Code's own transcripts (`~/.claude/projects/**.jsonl`).
+
 - Anything between `<private>` and `</private>` is removed before storage; a prompt that is entirely private is not stored.
 - **Secrets are redacted before anything is stored** (so they never reach the Claude API either): provider tokens (Anthropic, OpenAI, AWS, GitHub, GitLab, Stripe, Slack, Google, npm, SendGrid), JWTs, PEM private keys, passwords in connection strings and `Authorization` headers, and `NAME=value` pairs whose name says secret when the value looks like one (`process.env.X`, `${{ secrets.X }}` and code are left alone).
 - **Secret files are never read into memory**: a tool call on `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `secrets/`, `credentials*.json`, `terraform.tfstate`, … (also when named in a shell command) is recorded as `[content of <path> withheld: secret file]`. `*.example` files are fine. Add globs with `neverSend` in settings.

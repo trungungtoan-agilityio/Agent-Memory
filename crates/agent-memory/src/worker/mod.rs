@@ -228,7 +228,12 @@ pub fn run(compressor: Option<Arc<dyn Compressor>>) -> Result<(), String> {
         settings.port
     ));
     handle.kick();
-    server::serve(server, Arc::new(ingest), 4);
+    // a new token each start (#27); clients read it from the file
+    let token = crate::auth::new_token();
+    crate::auth::write_token(&home, &token)
+        .map_err(|e| format!("cannot write the worker token: {e}"))?;
+    server::serve(server, Arc::new(ingest), 4, Some(token));
+    let _ = std::fs::remove_file(crate::auth::token_path(&home));
     let _ = std::fs::remove_file(pid_file);
     Ok(())
 }

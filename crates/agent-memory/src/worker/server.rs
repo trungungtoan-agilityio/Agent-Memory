@@ -83,9 +83,56 @@ fn read_json(req: &mut Request) -> Result<Value, HttpError> {
     serde_json::from_slice(&body).map_err(|_| HttpError(400, "body is not JSON".into()))
 }
 
-fn handle(ingest: &Arc<Ingest>, req: &mut Request) -> Result<(String, &'static str), HttpError> {
+fn header<'r>(req: &'r Request, name: &str) -> Option<&'r str> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str())
+}
+
+/// Who may call (#27): only local hosts; no cross-site page; every route but the
+/// health check and the static viewer page needs the token; POST bodies are JSON.
+fn check(req: &Request, path: &str, token: Option<&str>) -> Result<(), HttpError> {
+    let local = |v: &str| {
+        let v = v.trim_start_matches("http://");
+        v.starts_with("127.0.0.1:")
+            || v.starts_with("localhost:")
+            || v == "127.0.0.1"
+            || v == "localhost"
+    };
+    if !header(req, "host").is_some_and(local) {
+        return Err(HttpError(403, "bad host".into()));
+    }
+    if header(req, "origin").is_some_and(|o| !local(o)) {
+        return Err(HttpError(403, "cross-origin requests are refused".into()));
+    }
+    let open = *req.method() == Method::Get && matches!(path, "/health" | "/" | "/index.html");
+    if open {
+        return Ok(());
+    }
+    if let Some(t) = token {
+        let ok = header(req, crate::auth::HEADER).is_some_and(|h| crate::auth::same(h.trim(), t));
+        if !ok {
+            return Err(HttpError(401, "missing or wrong token".into()));
+        }
+    }
+    if *req.method() == Method::Post
+        && !header(req, "content-type")
+            .is_some_and(|c| c.to_ascii_lowercase().starts_with("application/json"))
+    {
+        return Err(HttpError(415, "JSON only".into()));
+    }
+    Ok(())
+}
+
+fn handle(
+    ingest: &Arc<Ingest>,
+    req: &mut Request,
+    token: Option<&str>,
+) -> Result<(String, &'static str), HttpError> {
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
+    check(req, &path, token)?;
     let params = query_params(&url);
     let method = req.method().clone();
     let ok = |v: Value| Ok((v.to_string(), "application/json"));
@@ -208,18 +255,19 @@ fn respond(req: Request, status: u16, body: String, content_type: &str) {
     );
 }
 
-/// Serve until the process ends, with a few threads.
-pub fn serve(server: Server, ingest: Arc<Ingest>, threads: usize) {
+/// Serve until the process ends, with a few threads. With a token, every call
+/// but the health check and the viewer page must carry it.
+pub fn serve(server: Server, ingest: Arc<Ingest>, threads: usize, token: Option<String>) {
     let server = Arc::new(server);
     let handles: Vec<_> = (0..threads)
         .map(|i| {
-            let (server, ingest) = (server.clone(), ingest.clone());
+            let (server, ingest, token) = (server.clone(), ingest.clone(), token.clone());
             std::thread::Builder::new()
                 .name(format!("http-{i}"))
                 .stack_size(64 * 1024 * 1024)
                 .spawn(move || {
                     for mut req in server.incoming_requests() {
-                        match handle(&ingest, &mut req) {
+                        match handle(&ingest, &mut req, token.as_deref()) {
                             Ok((body, ct)) => respond(req, 200, body, ct),
                             Err(HttpError(code, msg)) => respond(
                                 req,

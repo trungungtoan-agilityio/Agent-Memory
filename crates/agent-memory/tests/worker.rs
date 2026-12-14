@@ -457,13 +457,65 @@ fn worker_http_routes() {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let port = server.server_addr().to_ip().unwrap().port();
     let i2 = ing.clone();
-    std::thread::spawn(move || agent_memory::worker::server::serve(server, i2, 2));
-    let get =
-        |p: &str| agent_memory::http::get(port, p, std::time::Duration::from_secs(5)).unwrap();
+    std::thread::spawn(move || {
+        agent_memory::worker::server::serve(server, i2, 2, Some("s3cr3t".into()))
+    });
+    let t = std::time::Duration::from_secs(5);
+    let get = |p: &str| agent_memory::http::get_with(port, p, t, Some("s3cr3t")).unwrap();
     let post = |p: &str, b: Value| {
-        agent_memory::http::post_json(port, p, &b.to_string(), std::time::Duration::from_secs(5))
-            .unwrap()
+        agent_memory::http::post_json_with(port, p, &b.to_string(), t, Some("s3cr3t")).unwrap()
     };
+    // #27: without the token nothing but the health check and the viewer page answers
+    assert_eq!(
+        agent_memory::http::get_with(port, "/api/stats", t, None)
+            .unwrap()
+            .status,
+        401
+    );
+    assert_eq!(
+        agent_memory::http::post_json_with(port, "/events/prompt", "{}", t, Some("wrong"))
+            .unwrap()
+            .status,
+        401
+    );
+    assert_eq!(
+        agent_memory::http::get_with(port, "/health", t, None)
+            .unwrap()
+            .status,
+        200
+    );
+    // a page in a browser: text/plain "simple request", or another origin
+    let raw = |req: String| {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+    let body = r#"{"session_id":"x","cwd":"/","prompt":"injected"}"#;
+    let plain = raw(format!("POST /events/prompt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: text/plain\r\nx-agent-memory-token: s3cr3t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()));
+    assert!(plain.starts_with("HTTP/1.1 415"), "{plain}");
+    let cross = raw(format!("GET /api/stats HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nx-agent-memory-token: s3cr3t\r\nConnection: close\r\n\r\n"));
+    assert!(cross.starts_with("HTTP/1.1 403"), "{cross}");
+    let rebind = raw(format!("GET /api/stats HTTP/1.1\r\nHost: evil.example:{port}\r\nx-agent-memory-token: s3cr3t\r\nConnection: close\r\n\r\n"));
+    assert!(rebind.starts_with("HTTP/1.1 403"), "{rebind}");
+    // a transcript path outside Claude Code's folder is never read
+    let outside = temp().join("not-a-transcript.jsonl");
+    std::fs::write(
+        &outside,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"leak"}]}}"#,
+    )
+    .unwrap();
+    let stop: Value = serde_json::from_str(
+        &post(
+            "/events/stop",
+            json!({ "session_id": "h1", "cwd": "/tmp/web", "transcript_path": outside }),
+        )
+        .body,
+    )
+    .unwrap();
+    assert_eq!(stop["read"], 0);
     assert!(get("/health").body.contains("\"ok\":true"));
     post(
         "/events/prompt",
