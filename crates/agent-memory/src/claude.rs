@@ -364,6 +364,16 @@ fn non_empty_details(v: &Value) -> Value {
 }
 
 impl Compressor for ClaudeCompressor {
+    fn configured(&self, model: &str, effort: &str) -> Option<std::sync::Arc<dyn Compressor>> {
+        if model == self.0.model && effort == self.0.effort {
+            return None;
+        }
+        let mut c = self.0.clone();
+        c.model = model.into();
+        c.effort = effort.into();
+        Some(std::sync::Arc::new(ClaudeCompressor(c)))
+    }
+
     fn observe(
         &self,
         prompts: &[Prompt],

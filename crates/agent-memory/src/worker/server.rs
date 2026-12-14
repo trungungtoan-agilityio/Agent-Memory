@@ -138,9 +138,9 @@ fn handle(
     let ok = |v: Value| Ok((v.to_string(), "application/json"));
     match (&method, path.as_str()) {
         (Method::Get, "/" | "/index.html") => Ok((VIEWER.to_string(), "text/html")),
-        (Method::Get, "/health") => {
-            ok(json!({ "ok": true, "pid": std::process::id(), "impl": "rust" }))
-        }
+        (Method::Get, "/health") => ok(
+            json!({ "ok": true, "pid": std::process::id(), "impl": "rust", "compressing": ingest.compressing }),
+        ),
         (Method::Post, "/events/session-start") => ok(ingest.session_start(&read_json(req)?)?),
         (Method::Post, "/events/prompt") => ok(ingest.prompt(&read_json(req)?)?),
         (Method::Post, "/events/tool") => ok(ingest.tool(&read_json(req)?)?),

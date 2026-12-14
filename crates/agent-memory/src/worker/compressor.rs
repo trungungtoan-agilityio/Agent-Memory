@@ -55,4 +55,8 @@ pub trait Compressor: Send + Sync {
         prompts: &[Prompt],
         observations: &[Observation],
     ) -> Result<Option<SummaryDraft>, CompressError>;
+    /// The same compressor with a repository's model and effort (#29); None: use this one.
+    fn configured(&self, _model: &str, _effort: &str) -> Option<std::sync::Arc<dyn Compressor>> {
+        None
+    }
 }

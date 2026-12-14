@@ -84,6 +84,26 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                     "worker: running on http://127.0.0.1:{}\nviewer: http://127.0.0.1:{}/#token={token}\n{pretty}",
                     s.port, s.port
                 );
+                let health = crate::http::get(s.port, "/health", Duration::from_secs(5))
+                    .map(|r| r.body)
+                    .unwrap_or_default();
+                let compressing = serde_json::from_str::<serde_json::Value>(&health)
+                    .ok()
+                    .and_then(|v| v["compressing"].as_bool())
+                    .unwrap_or(true);
+                let home = ensure_home().map_err(|e| e.to_string())?;
+                let (i, o, r) =
+                    crate::memory::usage::used_today(&crate::memory::usage::usage_path(&home));
+                if compressing {
+                    let limit = if s.daily_token_limit == 0 {
+                        "no limit".to_string()
+                    } else {
+                        format!("limit {}", s.daily_token_limit)
+                    };
+                    println!("compression: on ({}, effort {}); today {r} requests, {} tokens in, {o} out ({limit})", s.model, s.effort, i);
+                } else {
+                    println!("compression: OFF — the worker has no ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, so tool calls are not stored.\n  A Claude subscription alone does not give API access: create an API key (console.anthropic.com), export ANTHROPIC_API_KEY, then: agent-memory stop && agent-memory start");
+                }
             }
         }
         "context" => {
