@@ -26,6 +26,40 @@ const IGNORED: &[&str] = &[
     "target",
 ];
 
+/// Folders watched one by one on Linux (each costs an inotify watch).
+const MAX_WATCHED_DIRS: usize = 4000;
+
+/// Watch a working tree. On Linux a recursive watch would add one inotify watch per
+/// folder, `node_modules` and `.git` included (#33): watch each other folder instead.
+/// Elsewhere (FSEvents, ReadDirectoryChangesW) recursion is a single cheap watch.
+fn watch_tree(w: &mut RecommendedWatcher, root: &Path) -> notify::Result<usize> {
+    if !cfg!(target_os = "linux") {
+        w.watch(root, RecursiveMode::Recursive)?;
+        return Ok(1);
+    }
+    let mut stack = vec![root.to_path_buf()];
+    let mut n = 0;
+    while let Some(dir) = stack.pop() {
+        w.watch(&dir, RecursiveMode::NonRecursive)?;
+        n += 1;
+        if n >= MAX_WATCHED_DIRS {
+            break;
+        }
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.file_type().is_ok_and(|t| t.is_dir())
+                    && !name.starts_with('.')
+                    && !IGNORED.contains(&name.as_str())
+                {
+                    stack.push(e.path());
+                }
+            }
+        }
+    }
+    Ok(n)
+}
+
 pub struct Tree {
     pub root: PathBuf,
     pub code: Mutex<CodeService>,
@@ -119,8 +153,13 @@ impl Registry {
                 }
             });
             match w {
-                Ok(mut w) => match w.watch(&root, RecursiveMode::Recursive) {
-                    Ok(()) => *tree._watcher.lock().unwrap() = Some(w),
+                Ok(mut w) => match watch_tree(&mut w, &root) {
+                    Ok(n) => {
+                        if n >= MAX_WATCHED_DIRS {
+                            (self.log)(&format!("watch {}: more than {MAX_WATCHED_DIRS} folders; the rest is checked on refresh", root.display()));
+                        }
+                        *tree._watcher.lock().unwrap() = Some(w)
+                    }
                     Err(e) => (self.log)(&format!("watch {}: {e}", root.display())),
                 },
                 Err(e) => (self.log)(&format!("watch {}: {e}", root.display())),

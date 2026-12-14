@@ -75,6 +75,14 @@ pub const CODE_MIGRATIONS: &[&str] = &[
   CREATE INDEX IF NOT EXISTS idx_symbols_parent ON symbols(parent_id);
   CREATE INDEX IF NOT EXISTS idx_edges_from_symbol ON edges(from_symbol_id);
   "#,
+    // #33: size and modification time per file, so unchanged files are not read again
+    r#"
+  CREATE TABLE IF NOT EXISTS file_stats (
+    path   TEXT PRIMARY KEY,
+    mtime  INTEGER NOT NULL,
+    size   INTEGER NOT NULL
+  );
+  "#,
 ];
 
 /// Run missing migrations. Each step re-reads the version inside its write

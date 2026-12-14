@@ -244,6 +244,8 @@ pub struct IndexReport {
     pub resolved: usize,
     pub edges: usize,
     pub cache_hits: usize,
+    /// files read from disk (the others had the same size and modification time)
+    pub read: usize,
 }
 
 thread_local! {
@@ -309,19 +311,39 @@ pub fn index_repo(
         hash: String,
         text: Vec<u8>,
     }
+    // same size and modification time as last read: not read again (#33)
+    let stats = if same_extractor {
+        index.file_stats()
+    } else {
+        Default::default()
+    };
+    let read_stats: std::sync::Mutex<Vec<(String, i64, i64)>> = std::sync::Mutex::new(Vec::new());
     let read: Vec<(String, Option<Changed>, bool)> = pool().install(|| {
         files
             .par_iter()
             .map(|path| {
                 let abs = root.join(path);
-                match std::fs::metadata(&abs) {
+                let meta = match std::fs::metadata(&abs) {
                     Ok(m) if m.len() > MAX_FILE_BYTES => return (path.clone(), None, true),
                     Err(_) => return (path.clone(), None, false),
-                    _ => {}
+                    Ok(m) => m,
+                };
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let size = meta.len() as i64;
+                if known.contains_key(path) && stats.get(path) == Some(&(mtime, size)) {
+                    return (path.clone(), None, false);
                 }
                 let Ok(text) = std::fs::read(&abs) else {
                     return (path.clone(), None, false);
                 };
+                if let Ok(mut v) = read_stats.lock() {
+                    v.push((path.clone(), mtime, size));
+                }
                 if is_generated(&text) {
                     return (path.clone(), None, true);
                 }
@@ -434,6 +456,13 @@ pub fn index_repo(
             removed += 1;
         }
     }
+    let read_stats = read_stats.into_inner().unwrap_or_default();
+    let read_count = read_stats.len();
+    if !read_stats.is_empty() || removed > 0 {
+        index
+            .set_file_stats(&read_stats)
+            .map_err(|e| e.to_string())?;
+    }
     let parsed = ready.len();
     let (resolved, edges) = if parsed > 0 || removed > 0 {
         index
@@ -459,6 +488,7 @@ pub fn index_repo(
         resolved,
         edges,
         cache_hits: hits,
+        read: read_count,
     })
 }
 
