@@ -149,6 +149,10 @@ pub fn run(compressor: Option<Arc<dyn Compressor>>) -> Result<(), String> {
         handle.clone(),
     );
     ingest.personal = crate::config::personal_config()?;
+    ingest.compressing = compressor.is_some();
+    if compressor.is_none() {
+        log("compression is off: no ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN; tool calls are not stored");
+    }
 
     // at session start: read teammates' .agentmem, then new commits (at most every 5 min per tree)
     let last_sync: Arc<Mutex<HashMap<PathBuf, i64>>> = Arc::new(Mutex::new(HashMap::new()));

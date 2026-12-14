@@ -171,6 +171,8 @@ Measured against the TypeScript version on [midday](https://github.com/midday-ai
 - Claude API credentials for compression and `map --label`: `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` (without them, events are queued and everything else works)
 - Nothing else at run time. To build from source: [Rust](https://rustup.rs) (stable).
 
+
+**Compression needs Claude API credentials.** The worker summarises tool calls with the Claude API, using `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`) from the environment Claude Code was started in. A Claude subscription alone does not give API access. Without credentials, compression is off: tool calls are not stored, each new session is told so in one line, and `agent-memory status` says how to turn it on. The code map, the history you record, GitHub sync and team memory work either way.
 ## Install as a Claude Code plugin
 
 ```bash
@@ -236,7 +238,7 @@ A repository can carry the team's settings in `.agentmem/config.json` (same keys
 }
 ```
 
-The worker re-reads the file when it changes; the CLI reads it on each run.
+The worker re-reads the file when it changes; the CLI reads it on each run. Compression also follows it per repository: `model`, `effort`, `batchSize` and `maxAttempts` of the repository a batch comes from are used.
 
 Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGENT_MEMORY_PORT`, `AGENT_MEMORY_PROJECT` (force the project name), `AGENT_MEMORY_WORKER_CMD` (JSON array: another worker command), `ANTHROPIC_BASE_URL`.
 

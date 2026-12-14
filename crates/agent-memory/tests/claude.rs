@@ -268,3 +268,101 @@ fn haiku_without_fallbacks_usage_is_counted_and_capped() {
     );
     assert!(!agent_memory::claude::has_fallbacks("claude-haiku-5-5"));
 }
+
+struct Repo(std::path::PathBuf);
+impl agent_memory::worker::processor::HistoryContext for Repo {
+    fn place(
+        &self,
+        _s: &agent_memory::memory::store::Session,
+    ) -> Option<agent_memory::worker::processor::Place> {
+        Some(agent_memory::worker::processor::Place {
+            repo_id: "r".into(),
+            root: self.0.to_string_lossy().into(),
+            branch: None,
+            commit: None,
+        })
+    }
+    fn feature_of(&self, _root: &str, _files: &[String]) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn the_repository_settings_choose_model_and_batch_size() {
+    use agent_memory::memory::store::Store;
+    use agent_memory::worker::ingest::Ingest;
+    use agent_memory::worker::processor::{Processor, ProcessorHandle};
+    let dir = std::env::temp_dir().join(format!("am-repo-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".agentmem")).unwrap();
+    std::fs::write(
+        dir.join(".agentmem/config.json"),
+        r#"{ "model": "claude-sonnet-5-5", "effort": "medium", "batchSize": 2 }"#,
+    )
+    .unwrap();
+    let db = dir.join("m.db");
+    let ing = Ingest::new(
+        Store::open(&db).unwrap(),
+        agent_memory::config::Settings::default(),
+        None,
+        ProcessorHandle::detached(),
+    );
+    for _ in 0..3 {
+        ing.tool(&json!({ "session_id": "s", "cwd": "/tmp/x", "tool_name": "Edit", "tool_input": {}, "tool_response": "ok" })).ok().unwrap();
+    }
+    let empty = json!({ "observations": [], "items": [], "updates": [] });
+    let (base, seen) = fake_api(vec![reply(empty.clone()), reply(empty)]);
+    let p = Processor {
+        store: Store::open(&db).unwrap(),
+        compressor: Some(Arc::new(ClaudeCompressor(Claude::with_key(
+            &base,
+            "k",
+            "claude-haiku-5-5",
+            "low",
+        )))),
+        batch_size: 10,
+        max_attempts: 3,
+        context: Some(Arc::new(Repo(dir.clone()))),
+        log: Arc::new(|_| {}),
+    };
+    assert!(p.step());
+    let (_, body) = seen.lock().unwrap()[0].clone();
+    assert_eq!(
+        (
+            body["model"].as_str(),
+            body["output_config"]["effort"].as_str()
+        ),
+        (Some("claude-sonnet-5-5"), Some("medium"))
+    );
+    assert_eq!(body["fallbacks"], "default", "Sonnet 5.5 has fallbacks");
+    let calls = body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .matches("<tool_call ")
+        .count();
+    assert_eq!(calls, 2, "the team's batch size");
+}
+
+#[test]
+fn without_credentials_nothing_raw_is_kept() {
+    use agent_memory::memory::store::Store;
+    use agent_memory::worker::ingest::{Ingest, NO_COMPRESSION};
+    use agent_memory::worker::processor::ProcessorHandle;
+    let db = std::env::temp_dir().join(format!("am-nocred-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&db);
+    let mut ing = Ingest::new(
+        Store::open(&db).unwrap(),
+        agent_memory::config::Settings::default(),
+        None,
+        ProcessorHandle::detached(),
+    );
+    ing.compressing = false;
+    let r = ing.tool(&json!({ "session_id": "s", "cwd": "/tmp/x", "tool_name": "Bash", "tool_input": { "command": "ls" }, "tool_response": "a b" })).ok().unwrap();
+    assert_eq!(r["queued"], false);
+    assert_eq!(Store::open(&db).unwrap().count_pending(None), 0);
+    let ctx = ing
+        .session_start(&json!({ "session_id": "s", "cwd": "/tmp/x" }))
+        .ok()
+        .unwrap();
+    assert!(ctx["context"].as_str().unwrap().contains(NO_COMPRESSION));
+}

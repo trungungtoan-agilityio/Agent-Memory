@@ -46,12 +46,31 @@ impl Processor {
         let Some(session) = self.store.get_session(&session_id) else {
             return false;
         };
-        let events = self.store.pending_events(&session_id, self.batch_size);
+        let place = self.context.as_ref().and_then(|c| c.place(&session));
+        // the repository's settings (team .agentmem/config.json + the person's) choose
+        // model, effort, batch size and attempts (#29)
+        let local = place
+            .as_ref()
+            .and_then(|p| crate::config::settings_for(Some(std::path::Path::new(&p.root))).ok());
+        let batch = local
+            .as_ref()
+            .map(|s| s.batch_size as i64)
+            .unwrap_or(self.batch_size)
+            .max(1);
+        let max_attempts = local
+            .as_ref()
+            .map(|s| s.max_attempts as i64)
+            .unwrap_or(self.max_attempts)
+            .max(1);
+        let configured = local
+            .as_ref()
+            .and_then(|s| compressor.configured(&s.model, &s.effort));
+        let compressor = configured.as_ref().unwrap_or(compressor);
+        let events = self.store.pending_events(&session_id, batch);
         if events.is_empty() {
             return false;
         }
         let ids: Vec<i64> = events.iter().map(|e| e.id).collect();
-        let place = self.context.as_ref().and_then(|c| c.place(&session));
         let h = History::new(&self.store.db);
         let open = place
             .as_ref()
@@ -117,9 +136,9 @@ impl Processor {
                     Err(e) => {
                         let _ = self.store.db.execute_batch("ROLLBACK");
                         (self.log)(&format!("session {session_id}: could not store: {e}"));
-                        let _ =
-                            self.store
-                                .mark_events_failed(&ids, &e.to_string(), self.max_attempts);
+                        let _ = self
+                            .store
+                            .mark_events_failed(&ids, &e.to_string(), max_attempts);
                         return true;
                     }
                 }
@@ -139,7 +158,7 @@ impl Processor {
                 let max = if matches!(e, CompressError::Refused(_)) {
                     1
                 } else {
-                    self.max_attempts
+                    max_attempts
                 };
                 let _ = self.store.mark_events_failed(&ids, &e.to_string(), max);
                 (self.log)(&format!("session {session_id}: compression failed: {e}"));
@@ -161,6 +180,12 @@ impl Processor {
         let Some(session) = self.store.get_session(session_id) else {
             return;
         };
+        let place = self.context.as_ref().and_then(|c| c.place(&session));
+        let configured = place
+            .as_ref()
+            .and_then(|p| crate::config::settings_for(Some(std::path::Path::new(&p.root))).ok())
+            .and_then(|s| compressor.configured(&s.model, &s.effort));
+        let compressor = configured.as_ref().unwrap_or(compressor);
         match compressor.summarize(
             &self.store.prompts_for(session_id),
             &self.store.observations_for_session(session_id),

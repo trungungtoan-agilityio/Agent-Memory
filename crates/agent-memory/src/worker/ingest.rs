@@ -18,6 +18,9 @@ use std::sync::{Arc, Mutex};
 
 pub struct BadPayload(pub String);
 
+/// Said at session start when the worker cannot compress.
+pub const NO_COMPRESSION: &str = "(agent-memory: compression is off because the worker has no ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN; tool calls are not recorded. The code map, the history and team memory still work. `agent-memory status` shows how to turn it on.)";
+
 struct Base {
     session_id: String,
     cwd: PathBuf,
@@ -58,6 +61,8 @@ pub struct Ingest {
     /// Called at session start with the working tree (git sync, team import).
     pub on_session_start: Option<SessionStartHook>,
     warned: Mutex<HashMap<String, HashSet<String>>>,
+    /// false when the worker has no Claude credentials: tool calls are then not stored (#29)
+    pub compressing: bool,
     /// where transcripts may be read from (default: Claude Code's projects folder)
     pub transcripts: Option<PathBuf>,
     /// teammates' presence per working tree, read at most once a minute
@@ -83,6 +88,7 @@ impl Ingest {
             processor,
             on_session_start: None,
             warned: Mutex::new(HashMap::new()),
+            compressing: true,
             transcripts: None,
             presence: Mutex::new(HashMap::new()),
             placed: Mutex::new(HashMap::new()),
@@ -191,7 +197,12 @@ impl Ingest {
         let settings = self.settings_at(&b.cwd);
         let memory = build_context(&self.store.lock().unwrap(), &project, &settings.context);
         let map = self.code_map_context(&b.cwd, settings.code_map.context_tokens);
-        let context = [memory, map]
+        let off = if self.compressing {
+            String::new()
+        } else {
+            NO_COMPRESSION.to_string()
+        };
+        let context = [memory, map, off]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
@@ -264,6 +275,12 @@ impl Ingest {
         }
         if is_skipped_tool(tool, &settings.skip_tools) {
             return Ok(json!({ "queued": false }));
+        }
+        // nothing would ever compress them: keep no raw tool input/output (#29)
+        if !self.compressing {
+            return Ok(
+                json!({ "queued": false, "reason": "compression is off: no Claude API credentials" }),
+            );
         }
         self.session(&store, &b);
         let max = settings.max_tool_chars;
