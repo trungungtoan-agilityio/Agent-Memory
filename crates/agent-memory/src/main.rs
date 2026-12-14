@@ -28,6 +28,7 @@ Usage:
   agent-memory export [dir]              write FEATURES.md, DECISIONS.md, BUGS.md (default <repo>/.agentmem/docs)
   agent-memory forget|restore|pin|unpin <observation|item> <id>
   agent-memory review [accept|reject <id…|all>]   items agents proposed in .agentmem/inbox (team.review on)
+  agent-memory github sync              merged pull requests and bug issues into the history (GITHUB_TOKEN or gh)
   agent-memory team init|sync            share glossary, feature names and history in <repo>/.agentmem
   agent-memory --version
 ";
@@ -71,7 +72,7 @@ fn main() {
         Some(
             cmd @ ("start" | "stop" | "status" | "context" | "search" | "history" | "sync"
             | "export" | "forget" | "restore" | "pin" | "unpin" | "team" | "record"
-            | "decide" | "bug" | "update" | "review"),
+            | "decide" | "bug" | "update" | "review" | "github"),
         ) => agent_memory::cli_memory::run(cmd, rest).unwrap_or_else(|e| fail(e)),
         Some("--version") | Some("-V") => println!("agent-memory {}", env!("CARGO_PKG_VERSION")),
         other => {

@@ -70,6 +70,7 @@ Besides observations, the compressor keeps **items** for each repository (identi
   agent-memory update "Phiếu thu in sai tổng" --status fixed --note "round per line" --files src/total.ts
   ```
   An item with the same kind and title is not recorded twice (`--force` to do it anyway); text is scrubbed of secrets; with `.agentmem/` the item is shared at once. In a session, the MCP tool `record` does the same when you ask Claude to note a decision or a bug.
+- **GitHub** (`agent-memory github sync`, or `"github": { "autoSync": true }` to run it at session start): each merged pull request marks its branch's features *merged* and bugs *fixed* (squash merges too), or records one when the branch has none, and fixes the issues it closes (`Fixes #12`); the ticket in the branch name (`feat/ABC-123-…`, `fix/498-…`) is noted. Issues labelled `bug` (`github.bugLabels`) become bug items `#12 <title>` that follow the issue's state, so bugs QA files on GitHub are in the history. Read only; credentials from `GITHUB_TOKEN`/`GH_TOKEN` or `gh auth token`.
 - `agent-memory export [dir]` writes FEATURES.md, DECISIONS.md and BUGS.md (default `.agentmem/docs/`) to commit for the team.
 
 ## Code map (index)

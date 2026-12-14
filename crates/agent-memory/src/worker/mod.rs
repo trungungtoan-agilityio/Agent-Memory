@@ -129,7 +129,37 @@ pub fn run(compressor: Option<Arc<dyn Compressor>>) -> Result<(), String> {
                     ));
                 }
             }
-            let (added, merged, changed) = sync_repo(&h, &root, now_ms());
+            let (added, merged, mut changed) = sync_repo(&h, &root, now_ms());
+            // pull requests and issues, when the team or the person turned it on
+            if crate::config::settings_for(Some(&root)).is_ok_and(|s| s.github.auto_sync) {
+                let labels = crate::config::settings_for(Some(&root))
+                    .map(|s| s.github.bug_labels)
+                    .unwrap_or_default();
+                match crate::memory::github::GitHub::for_repo(&root).and_then(|gh| {
+                    crate::memory::github::sync(
+                        &h,
+                        &root,
+                        &gh,
+                        &crate::config::home_dir(),
+                        &labels,
+                        now_ms(),
+                    )
+                }) {
+                    Ok(r) => {
+                        if r.pull_requests + r.issues_new + r.issues_changed > 0 {
+                            log(&format!(
+                                "github {}: {} pull requests, {} new issues, {} changed",
+                                root.display(),
+                                r.pull_requests,
+                                r.issues_new,
+                                r.issues_changed
+                            ));
+                        }
+                        changed.extend(r.changed);
+                    }
+                    Err(e) => log(&format!("github {}: {e}", root.display())),
+                }
+            }
             if team.enabled() && !changed.is_empty() {
                 team.export_from(&h, &id, Some(&changed), By::Agent);
             }

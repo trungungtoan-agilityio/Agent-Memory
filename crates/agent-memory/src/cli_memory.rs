@@ -374,6 +374,33 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                 }
             }
         }
+        "github" => {
+            if rest.first().map(String::as_str) != Some("sync") {
+                return Err("usage: agent-memory github sync".into());
+            }
+            let root = git_root()?;
+            let settings = crate::config::settings_for(Some(&root))?;
+            let gh = crate::memory::github::GitHub::for_repo(&root)?;
+            let store = open_store()?;
+            let h = History::new(&store.db);
+            let home = ensure_home().map_err(|e| e.to_string())?;
+            let r = crate::memory::github::sync(
+                &h,
+                &root,
+                &gh,
+                &home,
+                &settings.github.bug_labels,
+                now_ms(),
+            )?;
+            let team = TeamFiles::new(&root);
+            if team.enabled() && !r.changed.is_empty() {
+                team.export_from(&h, &repo_id(&root), Some(&r.changed), By::Agent);
+            }
+            println!(
+                "{}/{}: {} merged pull requests ({} items marked merged/fixed, {} recorded), issues: {} new, {} changed",
+                gh.owner, gh.repo, r.pull_requests, r.items_merged, r.items_recorded, r.issues_new, r.issues_changed
+            );
+        }
         "team" => {
             let root = git_root()?;
             let team = TeamFiles::new(&root);

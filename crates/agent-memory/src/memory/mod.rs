@@ -2,6 +2,7 @@
 
 pub mod context;
 pub mod git_sync;
+pub mod github;
 pub mod history;
 pub mod privacy;
 pub mod record;
