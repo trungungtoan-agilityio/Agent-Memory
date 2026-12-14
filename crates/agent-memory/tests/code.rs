@@ -1253,3 +1253,80 @@ fn a_bare_workspace_name_matches_the_folder_only() {
         "the folder named api, not the repo whose remote ends in /api"
     );
 }
+
+fn edge_snapshot(code: &CodeService) -> Vec<String> {
+    let mut st = code
+        .index
+        .db
+        .prepare(
+            "SELECT f.path, e.line, e.kind, e.target, COALESCE(tf.path, ''), COALESCE(ts.qualname, '') FROM edges e JOIN files f ON f.id = e.file_id
+             LEFT JOIN files tf ON tf.id = e.target_file_id LEFT JOIN symbols ts ON ts.id = e.target_symbol_id ORDER BY 1, 2, 3, 4",
+        )
+        .unwrap();
+    st.query_map([], |r| {
+        Ok(format!(
+            "{}:{} {} {} -> {} {}",
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?
+        ))
+    })
+    .unwrap()
+    .map(|r| r.unwrap())
+    .collect()
+}
+
+#[test]
+fn incremental_resolve_matches_a_full_one() {
+    let mut files = shop();
+    files.extend(polyglot());
+    let (root, home) = project(&files);
+    let mut code = CodeService::open(&root, &home).unwrap();
+    code.refresh(None).unwrap();
+    // changes without adding or removing files: a rename, a new call, a body edit, a Go and a Python file
+    let edit = |p: &str, from: &str, to: &str| {
+        let f = root.join(p);
+        let t = std::fs::read_to_string(&f).unwrap();
+        assert!(t.contains(from), "{p}: {from}");
+        std::fs::write(&f, t.replace(from, to)).unwrap();
+    };
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    edit("src/shared/money.ts", "formatMoney", "formatAmount");
+    edit(
+        "backend/internal/receipt/total.go",
+        "func Total(",
+        "func Sum(",
+    );
+    edit(
+        "worker/app/core/money.py",
+        "return int(x)",
+        "return round(x)",
+    );
+    code.refresh(None).unwrap();
+    let incremental = edge_snapshot(&code);
+    // the same index resolved from scratch
+    code.index
+        .resolve(&agent_memory::code::indexer::read_path_aliases(&root))
+        .unwrap();
+    let full = edge_snapshot(&code);
+    let diff: Vec<_> = incremental
+        .iter()
+        .zip(full.iter())
+        .filter(|(a, b)| a != b)
+        .take(5)
+        .collect();
+    assert_eq!(incremental.len(), full.len());
+    assert!(diff.is_empty(), "{diff:?}");
+    // and the renamed function is what its callers now link to
+    // callers of the old name no longer link to a symbol
+    assert!(
+        full.iter()
+            .filter(|e| e.contains(" call formatMoney -> "))
+            .all(|e| e.ends_with(" ")),
+        "{full:?}"
+    );
+    assert!(!full.iter().any(|e| e.ends_with(" formatMoney")));
+}

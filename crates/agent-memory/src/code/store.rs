@@ -113,6 +113,15 @@ const AMBIGUOUS: &[&str] = &[
 ];
 const RESOLVE_EXTS: &[&str] = &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
+/// What changed in an incremental index: file ids, and names they define(d).
+#[derive(Debug, Default)]
+pub struct ResolveScope {
+    pub files: HashSet<i64>,
+    pub names: HashSet<String>,
+    /// edges elsewhere that pointed into a changed file (rewriting it cleared them)
+    pub edges: HashSet<i64>,
+}
+
 pub const SYMBOL_COLS: &str = "s.id, s.file_id, s.parent_id, s.name, s.qualname, s.kind, s.exported, s.start_line, s.end_line, s.signature, s.doc, f.path, f.is_test";
 
 pub fn symbol_from_row(r: &Row) -> rusqlite::Result<SymbolRow> {
@@ -331,7 +340,37 @@ impl CodeIndex {
     /// Link edges to the files and symbols they point at: imports by module
     /// path, calls by name (same file, then imported files, then a unique
     /// definition anywhere).
+    /// Edges (of other files) pointing into a file.
+    pub fn edges_into(&self, path: &str) -> Vec<i64> {
+        self.db
+            .prepare("SELECT e.id FROM edges e JOIN files f ON f.id = e.target_file_id WHERE f.path = ? AND e.file_id != f.id")
+            .and_then(|mut st| st.query_map([path], |r| r.get(0))?.collect())
+            .unwrap_or_default()
+    }
+
+    /// Names defined in a file now (to know what a change touches).
+    pub fn symbol_names_of(&self, path: &str) -> Vec<String> {
+        self.db
+            .prepare(
+                "SELECT s.name FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.path = ?",
+            )
+            .and_then(|mut st| st.query_map([path], |r| r.get(0))?.collect())
+            .unwrap_or_default()
+    }
+
     pub fn resolve(&self, aliases: &[(String, Vec<String>)]) -> rusqlite::Result<(usize, usize)> {
+        self.resolve_in(aliases, None)
+    }
+
+    /// Resolve edges; with a scope only those a change can affect (plan v5): the
+    /// edges of the changed files and the edges, anywhere, that name what those
+    /// files define (before and after the change). Imports of the other files are
+    /// read as they were resolved.
+    pub fn resolve_in(
+        &self,
+        aliases: &[(String, Vec<String>)],
+        scope: Option<&ResolveScope>,
+    ) -> rusqlite::Result<(usize, usize)> {
         let files: Vec<(i64, String)> = {
             let mut st = self.db.prepare("SELECT id, path FROM files")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -501,9 +540,47 @@ impl CodeIndex {
             let rows = st.query_map([], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?;
-            rows.collect::<rusqlite::Result<_>>()?
+            let all: Vec<(i64, i64, String, String, Option<String>)> =
+                rows.collect::<rusqlite::Result<_>>()?;
+            match scope {
+                None => all,
+                Some(sc) => all
+                    .into_iter()
+                    .filter(|(id, file_id, kind, target, _)| {
+                        sc.files.contains(file_id)
+                            || sc.edges.contains(id)
+                            || matches!(
+                                kind.as_str(),
+                                "request" | "selects" | "env" | "defines" | "uses" | "mount"
+                            )
+                            || (kind != "import"
+                                && sc
+                                    .names
+                                    .contains(target.rsplit('.').next().unwrap_or(target)))
+                    })
+                    .collect(),
+            }
         };
         let mut imports_of: HashMap<i64, HashSet<i64>> = HashMap::new();
+        if let Some(sc) = scope {
+            // the other files' imports, as resolved before (a Go import stands for its whole package)
+            let mut st = self.db.prepare("SELECT file_id, target_file_id FROM edges WHERE kind = 'import' AND target_file_id IS NOT NULL")?;
+            let rows: Vec<(i64, i64)> = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (f, t) in rows {
+                if sc.files.contains(&f) {
+                    continue;
+                }
+                let set = imports_of.entry(f).or_default();
+                set.insert(t);
+                if let Some(p) = path_of.get(&t).filter(|p| p.ends_with(".go")) {
+                    if let Some(pkg) = go_dirs.get(dirname(p)) {
+                        set.extend(pkg.iter().copied());
+                    }
+                }
+            }
+        }
         let mut resolved = 0;
         self.db.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> rusqlite::Result<()> {
