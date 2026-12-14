@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
 /// Bump when the output changes: indexes and cached parses are rebuilt.
-pub const EXTRACT_VERSION: u32 = 1012;
+pub const EXTRACT_VERSION: u32 = 1014;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
@@ -192,6 +192,10 @@ impl<'a> Walker<'a> {
     /// `foo()` → (foo, None); `a.b.foo()` → (foo, Some("a.b")).
     fn callee(&self, f: Node) -> Option<(String, Option<String>)> {
         match f.kind() {
+            // `await api<T>(x)`: the grammar puts the await inside the callee (plan v5)
+            "await_expression" | "non_null_expression" | "parenthesized_expression" => {
+                f.named_child(0).and_then(|x| self.callee(x))
+            }
             "identifier" => Some((self.text(f).to_string(), None)),
             "member_expression" => {
                 let prop = f.child_by_field_name("property")?;
@@ -269,6 +273,8 @@ impl<'a> Walker<'a> {
                         self.visit(value, scope);
                     }
                 }
+                // the factory itself is called here too
+                self.add_edge(scope, "call", name, node, None);
                 return true;
             }
         }
@@ -905,12 +911,21 @@ impl<'a> Walker<'a> {
                             sig,
                             doc,
                         ));
-                    } else if top_level && scope.is_none() && decl_exported {
-                        // `export const customersRouter = createTRPCRouter({ ... })`: members nest under it
+                    } else if top_level && scope.is_none() {
+                        // `export const customersRouter = createTRPCRouter({ ... })`: members nest under it;
+                        // `const createCaller = createCallerFactory(router)`: calls to it resolve (plan v5)
                         let sig = first_line(self.text(node), 200);
                         let doc = self.doc_of(doc_node);
                         next = Some(self.add_symbol(
-                            None, &name_text, None, "variable", true, node, node, sig, doc,
+                            None,
+                            &name_text,
+                            None,
+                            "variable",
+                            decl_exported,
+                            node,
+                            node,
+                            sig,
+                            doc,
                         ));
                     }
                     if let Some(v) = value.filter(|v| v.kind() == "call_expression") {
@@ -1309,5 +1324,49 @@ cache.get("receipts");
             reqs,
             ["POST /receipts", "DELETE /receipts/{}", "GET /api/receipts"]
         );
+    }
+}
+
+#[cfg(test)]
+mod call_link_tests {
+    use super::*;
+    use crate::code::languages::Lang;
+
+    #[test]
+    fn awaited_generic_calls_and_private_constants() {
+        let src = r#"
+const createCaller = createCallerFactory(appRouter);
+export const appRouter = createTRPCRouter({ health: publicProcedure.query(() => "ok") });
+async function api<T>(m: string) { return null as T; }
+export async function run() {
+  const { data } = await api<any>("POST");
+  const caller = createCaller(ctx);
+  const x = (await load<Foo>())!;
+}
+"#;
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&Lang::TypeScript.grammar()).unwrap();
+        let x = extract(&p.parse(src, None).unwrap(), src.as_bytes());
+        let cc = x
+            .symbols
+            .iter()
+            .find(|s| s.name == "createCaller")
+            .expect("a symbol for a private constant");
+        assert!(!cc.exported);
+        let calls: Vec<&str> = x
+            .edges
+            .iter()
+            .filter(|e| e.kind == "call")
+            .map(|e| e.target.as_str())
+            .collect();
+        for c in [
+            "api",
+            "createCaller",
+            "load",
+            "createTRPCRouter",
+            "createCallerFactory",
+        ] {
+            assert!(calls.contains(&c), "{c}: {calls:?}");
+        }
     }
 }

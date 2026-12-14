@@ -931,7 +931,8 @@ fn api_contracts_trpc_openapi_graphql() {
     // OpenAPI createRoute
     assert_eq!(callers("GET /teams/{id}"), ["web/src/receipts.ts:teams"]);
     // GraphQL: Apollo resolvers, graphene fields and resolve_*, strawberry, gqlgen
-    assert_eq!(callers("GQL receipts"), ["web/src/receipts.ts:(file)"]);
+    // `const Q = gql\`…\``: a private constant has a symbol now (plan v5, step 6)
+    assert_eq!(callers("GQL receipts"), ["web/src/receipts.ts:Q"]);
     assert_eq!(callers("GQL payReceipt"), ["web/src/receipts.ts:PAY"]);
     for (route, handler) in [
         ("GQL checkoutComplete", "CheckoutComplete"),
