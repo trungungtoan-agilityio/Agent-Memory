@@ -533,12 +533,25 @@ fn mcp_tools_and_parallel_sessions() {
         "Claimed src/receipts/."
     );
     let warned = ing.pre_tool(&json!({ "session_id": "session-B", "cwd": r, "tool_name": "Edit", "tool_input": { "file_path": format!("{r}/src/receipts/receipt.service.ts"), "old_string": "x", "new_string": "y" } })).ok().unwrap();
-    let reason = warned["output"]["hookSpecificOutput"]["permissionDecisionReason"]
+    let hso = &warned["output"]["hookSpecificOutput"];
+    let reason = hso["permissionDecisionReason"]
         .as_str()
+        .or_else(|| hso["additionalContext"].as_str())
         .unwrap();
+    assert_ne!(hso["permissionDecision"], "allow", "#26");
     assert!(
         reason.contains("claimed src/receipts/") && reason.contains("refactoring receipts"),
         "{reason}"
+    );
+    // the same edit again: let through with a warning, but never "allow" (#26)
+    let again = ing.pre_tool(&json!({ "session_id": "session-B", "cwd": r, "tool_name": "Edit", "tool_input": { "file_path": format!("{r}/src/receipts/receipt.service.ts"), "old_string": "x", "new_string": "y" } })).ok().unwrap();
+    let out = &again["output"]["hookSpecificOutput"];
+    assert!(out.get("permissionDecision").is_none(), "{again}");
+    assert!(
+        out["additionalContext"]
+            .as_str()
+            .is_some_and(|c| c.contains("claimed src/receipts/")),
+        "{again}"
     );
     let who = call("who_is_working", json!({}));
     assert!(who.contains("(this session)") && who.contains("claimed src/receipts/"));

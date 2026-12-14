@@ -379,10 +379,14 @@ impl Ingest {
         Ok(match d {
             None => json!({ "output": null }),
             Some(d) => {
-                let mut out = json!({ "hookEventName": "PreToolUse", "permissionDecision": if d.allow { "allow" } else { "deny" }, "permissionDecisionReason": d.message });
-                if d.allow {
-                    out["additionalContext"] = Value::String(d.message.clone());
-                }
+                // Letting an edit through never grants permission: no permissionDecision,
+                // so the user's permission mode and ask rules still apply (#26).
+                // Only a block is a decision (deny).
+                let out = if d.allow {
+                    json!({ "hookEventName": "PreToolUse", "additionalContext": d.message })
+                } else {
+                    json!({ "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": d.message })
+                };
                 json!({ "output": { "hookSpecificOutput": out } })
             }
         })
