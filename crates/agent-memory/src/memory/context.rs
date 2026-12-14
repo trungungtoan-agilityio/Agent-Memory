@@ -9,12 +9,34 @@ use crate::config::ContextSettings;
 use std::path::Path;
 
 /// The project of a folder: the repository id in a git tree, else its name.
+/// Cached for 5 minutes per folder: hooks call it on every event (#33).
 pub fn project_for(cwd: &Path) -> String {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
     if let Ok(p) = std::env::var("AGENT_MEMORY_PROJECT") {
         if !p.is_empty() {
             return p;
         }
     }
+    static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, (Instant, String)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((at, p)) = cache.lock().ok().and_then(|c| c.get(cwd).cloned()) {
+        if at.elapsed() < Duration::from_secs(300) {
+            return p;
+        }
+    }
+    let p = project_uncached(cwd);
+    if let Ok(mut c) = cache.lock() {
+        if c.len() > 1000 {
+            c.clear();
+        }
+        c.insert(cwd.to_path_buf(), (Instant::now(), p.clone()));
+    }
+    p
+}
+
+fn project_uncached(cwd: &Path) -> String {
     match git_top_level(cwd) {
         Some(root) => repo_id(&root),
         None => cwd

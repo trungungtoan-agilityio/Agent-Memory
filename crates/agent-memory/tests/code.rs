@@ -1121,3 +1121,23 @@ fn environment_variables_link_code_and_infra() {
     let dump = format!("{:?}", code.where_is("postgres secret prod", 20, &[], true));
     assert!(!dump.contains("secret@prod"));
 }
+
+#[test]
+fn unchanged_files_are_not_read_again() {
+    let (root, home) = project(&shop());
+    let mut code = CodeService::open(&root, &home).unwrap();
+    let first = code.refresh(None).unwrap();
+    assert_eq!(first.read, first.files);
+    let again = code.refresh(None).unwrap();
+    assert_eq!(
+        (again.read, again.parsed),
+        (0, 0),
+        "same size and mtime: not read (#33)"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let f = root.join("src/shared/money.ts");
+    let text = std::fs::read_to_string(&f).unwrap();
+    std::fs::write(&f, text.replace("toFixed(2)", "toFixed(3)")).unwrap();
+    let changed = code.refresh(None).unwrap();
+    assert_eq!((changed.read, changed.parsed), (1, 1));
+}

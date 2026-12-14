@@ -102,7 +102,7 @@ pub fn spawn_worker() -> Result<(), String> {
 
 /// Start the worker if needed and wait for it (a cold start takes seconds on a slow machine).
 pub fn ensure_worker(port: u16, wait: Duration) -> bool {
-    if worker_up(port, Duration::from_millis(1500)) {
+    if worker_up(port, Duration::from_millis(300)) {
         return true;
     }
     if let Err(e) = spawn_worker() {
@@ -112,7 +112,7 @@ pub fn ensure_worker(port: u16, wait: Duration) -> bool {
     let until = Instant::now() + wait;
     while Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100));
-        if worker_up(port, Duration::from_millis(1500)) {
+        if worker_up(port, Duration::from_millis(300)) {
             return true;
         }
     }
@@ -134,12 +134,18 @@ pub fn run(event: &str, stdin: &str) -> Option<String> {
     };
     let raw = if stdin.trim().is_empty() { "{}" } else { stdin };
     let body = with_claude_pid(raw, claude_pid());
-    if !ensure_worker(settings.port, Duration::from_secs(8)) {
-        eprintln!("agent-memory: worker is not running; event dropped");
+    // A hook must never hold Claude Code up (#33): only SessionStart waits for a cold
+    // worker (it brings the context); other events start it and are dropped if it is
+    // not up within half a second. Budgets stay well under the hooks' timeouts (10/15 s).
+    let (wait, timeout) = match event {
+        "session-start" => (Duration::from_secs(5), Duration::from_secs(6)),
+        "pre-tool" => (Duration::from_millis(500), Duration::from_secs(3)),
+        _ => (Duration::from_millis(500), Duration::from_secs(2)),
+    };
+    if !ensure_worker(settings.port, wait) {
+        eprintln!("agent-memory: worker is not running yet; event dropped");
         return None;
     }
-    // SessionStart waits for the context; the others hand off and return.
-    let timeout = Duration::from_secs(if event == "session-start" { 8 } else { 5 });
     match http::post_json(settings.port, path, &body, timeout) {
         Ok(r) if r.status == 200 => output_for(event, &r.body),
         Ok(r) => {

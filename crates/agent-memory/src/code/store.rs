@@ -178,6 +178,42 @@ impl CodeIndex {
         Ok(())
     }
 
+    /// (mtime ms, size) of each file as last read.
+    pub fn file_stats(&self) -> HashMap<String, (i64, i64)> {
+        self.db
+            .prepare("SELECT path, mtime, size FROM file_stats")
+            .and_then(|mut st| {
+                st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Record what was read; forget files no longer indexed.
+    pub fn set_file_stats(&self, stats: &[(String, i64, i64)]) -> rusqlite::Result<()> {
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let r = (|| {
+            let mut st = self.db.prepare_cached(
+                "INSERT OR REPLACE INTO file_stats (path, mtime, size) VALUES (?, ?, ?)",
+            )?;
+            for (p, m, s) in stats {
+                st.execute(params![p, m, s])?;
+            }
+            self.db.execute(
+                "DELETE FROM file_stats WHERE path NOT IN (SELECT path FROM files)",
+                [],
+            )?;
+            Ok(())
+        })();
+        match r {
+            Ok(()) => self.db.execute_batch("COMMIT"),
+            Err(e) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     pub fn file_hashes(&self) -> rusqlite::Result<HashMap<String, String>> {
         let mut st = self.db.prepare("SELECT path, hash FROM files")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
