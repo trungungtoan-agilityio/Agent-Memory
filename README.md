@@ -244,6 +244,8 @@ Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGEN
 
 ## Privacy
 
+- **Install is pinned and verified**: the plugin installs the release matching its own version (`plugin.json`), only after checking it against the release's `SHA256SUMS`, and installs again only when the plugin is updated; otherwise it builds from source with cargo. The GitHub Action installs the release of the tag it is used at (`uses: …@v0.2.0`), else builds from source.
+
 - **Raw data is not kept**: raw tool input/output already compressed and the prompts of ended sessions are deleted after `rawRetentionDays` (default 7, `0` = at once); the worker cleans up at start and daily. `agent-memory purge [--days N] [--all]` does it by hand (`--all`: pending events and active sessions too) and compacts the database. Lines of search output coming from secret files (`./.env:3:…` from `grep -r`) are withheld even when the command does not name the file.
 
 - **The local worker only answers its own clients**: it listens on 127.0.0.1 and, at every start, makes a random token kept in `~/.agent-memory/worker.token` (readable by you only); hooks, MCP and the CLI send it. Requests without it, from another `Host` or `Origin`, or POSTs that are not JSON are refused, so a web page cannot write events or read memory. The viewer link with the token is printed by `agent-memory status`. Hooks can only make the worker read Claude Code's own transcripts (`~/.claude/projects/**.jsonl`).

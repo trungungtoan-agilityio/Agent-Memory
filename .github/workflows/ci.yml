@@ -18,6 +18,10 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: installer pins and verifies (#32)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: sh scripts/test-install.sh
       - run: cargo fmt --check
       - run: cargo clippy --release --all-targets -- -D warnings
       - name: cargo test
@@ -62,6 +66,7 @@ jobs:
           working-directory: ${{ env.SAMPLE }}
           base: main
           comment: "false"
+          version: source
       - name: The report names the caller and the test
         shell: bash
         run: |

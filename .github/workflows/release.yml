@@ -31,3 +31,17 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.asset }}
+  checksums:
+    # SHA256SUMS of every asset, which scripts/install.sh checks before using one (#32)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir assets && cd assets
+          gh release download "${{ github.ref_name }}" --repo "${{ github.repository }}" --pattern 'agent-memory-*'
+          sha256sum agent-memory-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "${{ github.ref_name }}" SHA256SUMS --repo "${{ github.repository }}" --clobber

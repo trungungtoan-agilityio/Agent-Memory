@@ -14,8 +14,8 @@ inputs:
     description: The repository to look at
     default: "."
   version:
-    description: agent-memory release to use (latest, or a tag such as v0.2.0); built with cargo when there is no release asset
-    default: latest
+    description: agent-memory release to install (a tag such as v0.2.0, checked against its SHA256SUMS), or "source" to build these sources with cargo. Default - the tag this action is used at (uses ...@v0.2.0), else source.
+    default: ""
   github-token:
     description: Token used to comment
     default: ${{ github.token }}
@@ -30,7 +30,13 @@ runs:
       shell: bash
       env:
         AGENT_MEMORY_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
       run: |
+        # pinned: the action's own tag, never "latest" (#32)
+        if [ -z "$AGENT_MEMORY_VERSION" ]; then
+          case "$ACTION_REF" in v[0-9]*) AGENT_MEMORY_VERSION="$ACTION_REF" ;; *) AGENT_MEMORY_VERSION=source ;; esac
+        fi
+        export AGENT_MEMORY_VERSION
         "$GITHUB_ACTION_PATH/scripts/install.sh"
         echo "$GITHUB_ACTION_PATH/bin" >> "$GITHUB_PATH"
     - name: Impact of the change
