@@ -17,6 +17,8 @@ pub struct Settings {
     pub max_attempts: u32,
     /// Compression tokens a day (input + output); 0 = no limit.
     pub daily_token_limit: u64,
+    /// Days raw tool input/output and prompts are kept once compressed (#30); 0 = delete at once.
+    pub raw_retention_days: i64,
     /// Extra globs whose content is never stored or sent (added to the built-in list).
     pub never_send: Vec<String>,
     pub guard: GuardSettings,
@@ -109,6 +111,7 @@ impl Default for Settings {
             context: ContextSettings::default(),
             max_attempts: 3,
             daily_token_limit: 2_000_000,
+            raw_retention_days: 7,
             never_send: Vec::new(),
             guard: GuardSettings::default(),
             code_map: CodeMapSettings::default(),
