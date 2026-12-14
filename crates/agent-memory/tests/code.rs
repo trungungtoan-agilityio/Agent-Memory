@@ -1172,11 +1172,7 @@ fn diff_counts_every_function_in_a_hunk_and_unicode_paths() {
     // one hunk over the end of one() and the start of two()
     std::fs::write(
         root.join("src/a.ts"),
-        "export function one() {\n  return 10;\n}\nexport function two() {\n  return 20;\n}\n"
-            .replace(
-                "}\nexport function two() {\n  return 20;",
-                "}\nexport function two() {\n  return 20;",
-            ),
+        "export function one() {\n  return 10;\n}\nexport function two() {\n  return 20;\n}\n",
     )
     .unwrap();
     let t = std::fs::read_to_string(root.join("src/a.ts")).unwrap();

@@ -104,7 +104,8 @@ pub fn members(root: &Path) -> Vec<Member> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, Vec<Member>)>>> = OnceLock::new();
+    type Members = Mutex<HashMap<PathBuf, (Instant, Vec<Member>)>>;
+    static CACHE: OnceLock<Members> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some((at, m)) = cache.lock().ok().and_then(|c| c.get(root).cloned()) {
         if at.elapsed() < Duration::from_secs(60) {
