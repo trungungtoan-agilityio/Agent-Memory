@@ -1044,3 +1044,77 @@ fn agent_items_wait_in_the_inbox_for_review() {
     );
     assert!(run(&["review"]).contains("inbox is empty"));
 }
+
+#[test]
+fn raw_tool_io_and_prompts_are_not_kept_forever() {
+    let db = temp().join("m.db");
+    let ing = ingest_for(
+        &db,
+        Settings {
+            skip_tools: keep_reads(),
+            ..Settings::default()
+        },
+        None,
+    );
+    for s in ["old", "live"] {
+        ing.prompt(&json!({ "session_id": s, "cwd": "/tmp/x", "prompt": "do it" }))
+            .ok()
+            .unwrap();
+        ing.tool(&tool(s, "/tmp/x", "Edit")).ok().unwrap();
+        ing.tool(&tool(s, "/tmp/x", "Bash")).ok().unwrap();
+    }
+    ing.session_end(&json!({ "session_id": "old", "cwd": "/tmp/x" }))
+        .ok()
+        .unwrap();
+    let store = Store::open(&db).unwrap();
+    let day = 86_400_000i64;
+    let now = agent_memory::memory::store::now_ms();
+    // everything is 10 days old; one event of each session was compressed, one is still pending
+    store
+        .db
+        .execute("UPDATE raw_events SET created_at = ?", [now - 10 * day])
+        .unwrap();
+    store
+        .db
+        .execute("UPDATE prompts SET created_at = ?", [now - 10 * day])
+        .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE raw_events SET status = 'done' WHERE tool_name = 'Edit'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        store.purge_raw(30, now, false),
+        (0, 0),
+        "younger than the limit"
+    );
+    assert_eq!(
+        store.purge_raw(7, now, false),
+        (2, 1),
+        "compressed events; prompts of the ended session"
+    );
+    assert_eq!(
+        store.count_pending(None),
+        2,
+        "pending events wait for compression"
+    );
+    assert_eq!(
+        store.prompts_for("live").len(),
+        1,
+        "an active session keeps its prompts"
+    );
+    assert_eq!(store.purge_raw(7, now, true), (2, 1), "--all");
+    store.vacuum();
+    assert_eq!(Settings::default().raw_retention_days, 7);
+    // grep -r prints a secret file without the command naming it
+    ing.tool(&json!({ "session_id": "g", "cwd": "/tmp/x", "tool_name": "Bash", "tool_input": { "command": "grep -rn PASSWORD ." }, "tool_response": { "stdout": "./.env:3:DB_PASSWORD=hunter2hunter2\nsrc/db.ts:4:const p = process.env.DB_PASSWORD" } })).ok().unwrap();
+    let out = &store.pending_events("g", 5)[0].output;
+    assert!(
+        !out.contains("hunter2")
+            && out.contains("[line from ./.env withheld: secret file]")
+            && out.contains("src/db.ts:4"),
+        "{out}"
+    );
+}

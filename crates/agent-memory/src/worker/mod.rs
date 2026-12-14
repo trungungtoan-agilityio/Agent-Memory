@@ -63,12 +63,31 @@ pub fn run(compressor: Option<Arc<dyn Compressor>>) -> Result<(), String> {
     let home = ensure_home().map_err(|e| e.to_string())?;
     let db = home.join("agent-memory.db");
     let store = Store::open(&db).map_err(|e| e.to_string())?;
-    let purged = store.purge_forgotten(30, now_ms());
-    if purged > 0 {
-        log(&format!(
-            "purged {purged} things forgotten more than 30 days ago"
-        ));
-    }
+    // clean up now and every day: forgotten things after 30 days, raw tool I/O and
+    // prompts after rawRetentionDays (#30)
+    let clean = {
+        let (db, days) = (db.clone(), settings.raw_retention_days);
+        move || {
+            let Ok(store) = Store::open(&db) else { return };
+            let now = now_ms();
+            let forgotten = store.purge_forgotten(30, now);
+            let (events, prompts) = store.purge_raw(days, now, false);
+            if forgotten + events + prompts > 0 {
+                log(&format!("purged {forgotten} forgotten things, {events} raw tool events, {prompts} prompts"));
+            }
+            if events + prompts > 1000 {
+                store.vacuum();
+            }
+        }
+    };
+    clean();
+    std::thread::Builder::new()
+        .name("purge".into())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(24 * 3600));
+            clean();
+        })
+        .expect("purge thread");
     let server = tiny_http::Server::http(("127.0.0.1", settings.port)).map_err(|e| {
         format!(
             "port {} is in use or unavailable ({e}); is a worker already running?",

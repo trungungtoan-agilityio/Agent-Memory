@@ -135,6 +135,25 @@ fn is_example(path: &str) -> bool {
         || name.contains(".example.")
 }
 
+/// Lines of search output that come from a secret file (`.env:3:DB_PASSWORD=…`,
+/// as `grep -r` and `rg` print them) are withheld (#30).
+pub fn strip_secret_file_lines(text: &str, extra: &[String]) -> String {
+    if !text.contains(':') {
+        return text.to_string();
+    }
+    text.split('\n')
+        .map(|l| match l.split_once(':') {
+            Some((path, _))
+                if !path.is_empty() && !path.contains(' ') && never_send(path, extra) =>
+            {
+                format!("[line from {path} withheld: secret file]")
+            }
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn never_send(path: &str, extra: &[String]) -> bool {
     let p = path.replace('\\', "/");
     if is_example(&p) {

@@ -177,6 +177,31 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                 }
             }
         }
+        "purge" => {
+            // agent-memory purge [--days N] [--all]
+            let days = rest
+                .iter()
+                .position(|a| a == "--days")
+                .and_then(|i| rest.get(i + 1))
+                .map(|d| {
+                    d.parse::<i64>()
+                        .map_err(|_| "--days needs a number".to_string())
+                })
+                .transpose()?
+                .unwrap_or(load_settings()?.raw_retention_days);
+            let everything = rest.iter().any(|a| a == "--all");
+            let store = open_store()?;
+            let (events, prompts) = store.purge_raw(days, now_ms(), everything);
+            store.vacuum();
+            println!(
+                "deleted {events} raw tool events and {prompts} prompts older than {days} days{}",
+                if everything {
+                    " (including pending ones)"
+                } else {
+                    " (already compressed; ended sessions)"
+                }
+            );
+        }
         "forget" | "restore" | "pin" | "unpin" => {
             let usage = format!("usage: agent-memory {cmd} <observation|item> <id>");
             let kind = rest

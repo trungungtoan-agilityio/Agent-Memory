@@ -661,6 +661,38 @@ impl Store {
         r.unwrap_or(0) > 0
     }
 
+    /// Delete raw tool events already compressed (or given up on) and the prompts
+    /// of ended sessions, older than `days` (#30). `everything`: pending events and
+    /// prompts of active sessions too. Returns (events, prompts).
+    pub fn purge_raw(&self, days: i64, now: i64, everything: bool) -> (usize, usize) {
+        let cutoff = now - days.max(0) * 86_400_000;
+        let events = if everything {
+            self.db
+                .execute("DELETE FROM raw_events WHERE created_at < ?", [cutoff])
+        } else {
+            self.db.execute(
+                "DELETE FROM raw_events WHERE status IN ('done', 'failed') AND created_at < ?",
+                [cutoff],
+            )
+        }
+        .unwrap_or(0);
+        let prompts = if everything {
+            self.db.execute("DELETE FROM prompts WHERE created_at < ?", [cutoff])
+        } else {
+            self.db.execute(
+                "DELETE FROM prompts WHERE created_at < ? AND session_id IN (SELECT id FROM sessions WHERE status != 'active')",
+                [cutoff],
+            )
+        }
+        .unwrap_or(0);
+        (events, prompts)
+    }
+
+    /// Give the space of deleted rows back to the disk.
+    pub fn vacuum(&self) {
+        let _ = self.db.execute_batch("VACUUM");
+    }
+
     pub fn purge_forgotten(&self, days: i64, now: i64) -> usize {
         let cutoff = now - days * 86_400_000;
         ["observations", "items"]

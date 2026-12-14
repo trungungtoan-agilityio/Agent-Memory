@@ -293,7 +293,13 @@ impl Ingest {
                 &b.session_id,
                 tool,
                 &clean_value(&input, max),
-                &clean_value(body.get("tool_response").unwrap_or(&Value::Null), max),
+                &clean_value(
+                    &strip_secret_lines(
+                        body.get("tool_response").unwrap_or(&Value::Null),
+                        &settings.never_send,
+                    ),
+                    max,
+                ),
                 now_ms(),
             );
         }
@@ -473,6 +479,22 @@ impl Ingest {
             .filter(|t| t != "No history yet.")
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+}
+
+/// Every string in a tool response with lines of secret files withheld.
+fn strip_secret_lines(v: &Value, extra: &[String]) -> Value {
+    match v {
+        Value::String(s) => {
+            Value::String(crate::memory::secrets::strip_secret_file_lines(s, extra))
+        }
+        Value::Array(a) => Value::Array(a.iter().map(|x| strip_secret_lines(x, extra)).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), strip_secret_lines(x, extra)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
