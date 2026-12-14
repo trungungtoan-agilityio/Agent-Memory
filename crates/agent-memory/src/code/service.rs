@@ -425,7 +425,7 @@ impl CodeService {
             used += line.encode_utf16().count().div_ceil(4);
             if used > token_budget {
                 lines.push(format!(
-                    "- … {} more (use find_feature)",
+                    "- … {} more (use find with mode feature)",
                     features.len() - lines.len()
                 ));
                 break;

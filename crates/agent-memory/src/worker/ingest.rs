@@ -226,7 +226,7 @@ impl Ingest {
         if map.is_empty() {
             return String::new();
         }
-        format!("# Code map of this repository (agent-memory)\nBefore searching files or writing new code, use the agent-memory tools: find_feature (accepts Vietnamese or product words), where_is, symbol_info.\n{map}")
+        format!("# Code map of this repository (agent-memory)\nBefore searching files or writing new code, use the agent-memory tools: find (by words, Vietnamese and product terms included; mode feature for a feature and its history), info, impact.\n{map}")
     }
 
     pub fn prompt(&self, body: &Value) -> Result<Value, BadPayload> {
@@ -353,7 +353,7 @@ impl Ingest {
                 let mins = ((now_ms() - o.at) as f64 / 60_000.0).round().max(1.0) as i64;
                 let note = o.note.as_ref().map(|n| format!(": {n}")).unwrap_or_default();
                 format!(
-                    "- Another session ({}, branch {}{worktree}) {what} {mins} min ago{note}. Coordinate (who_is_working) to avoid conflicting changes.",
+                    "- Another session ({}, branch {}{worktree}) {what} {mins} min ago{note}. Coordinate (work) to avoid conflicting changes.",
                     o.session_id.chars().take(8).collect::<String>(),
                     o.branch.as_deref().unwrap_or("?")
                 )

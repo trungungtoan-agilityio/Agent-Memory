@@ -596,7 +596,11 @@ fn mcp_tools_and_parallel_sessions() {
     let tools = mcp
         .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
         .unwrap();
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(
+        tools["result"]["tools"].as_array().unwrap().len(),
+        8,
+        "plan v5: 17 tools merged into 8"
+    );
     let call = |name: &str, args: Value| {
         mcp.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
     };
@@ -1188,4 +1192,110 @@ fn only_the_default_branch_feeds_teammates_memory() {
 /// A local path git accepts as a remote (not Windows' \\?\ verbatim form).
 fn remote_url(p: &Path) -> String {
     p.to_string_lossy().trim_start_matches(r"\\?\").to_string()
+}
+
+#[test]
+fn merged_mcp_tools_route_to_their_handlers() {
+    let root = temp().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let mcp = McpServer {
+        store: Store::open(&temp().join("m.db")).unwrap(),
+        cwd: root.clone(),
+        settings: Settings::default(),
+        claude_pid: 1,
+        call_code: Box::new(move |n, a| {
+            s2.lock().unwrap().push((n.to_string(), a.clone()));
+            Ok(format!("code:{n}"))
+        }),
+    };
+    let names: Vec<String> = mcp
+        .tools()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        ["memory", "history", "manage", "find", "info", "impact", "work", "glossary"]
+    );
+    // code tools reach the code map with their old names
+    assert_eq!(
+        mcp.call("find", &json!({ "query": "phiếu thu" })).unwrap(),
+        "code:where_is"
+    );
+    assert_eq!(
+        mcp.call("find", &json!({ "mode": "feature", "query": "x" }))
+            .unwrap(),
+        "code:find_feature"
+    );
+    assert_eq!(
+        mcp.call("find", &json!({ "mode": "map" })).unwrap(),
+        "code:feature_map"
+    );
+    assert_eq!(
+        mcp.call(
+            "find",
+            &json!({ "mode": "similar", "query": "createReceipt" })
+        )
+        .unwrap(),
+        "code:similar_code"
+    );
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap().1["name"],
+        "createReceipt",
+        "similar takes the query as the name"
+    );
+    assert_eq!(
+        mcp.call("info", &json!({ "name": "A" })).unwrap(),
+        "code:symbol_info"
+    );
+    // memory, history, work
+    assert!(mcp.call("memory", &json!({ "query": "nothing" })).is_ok());
+    assert!(mcp.call("memory", &json!({ "action": "recent" })).is_ok());
+    let rec = mcp
+        .call(
+            "history",
+            &json!({ "action": "record", "kind": "decision", "title": "Use integer money" }),
+        )
+        .unwrap();
+    assert!(rec.starts_with("Recorded"), "{rec}");
+    assert!(mcp
+        .call("history", &json!({ "query": "money" }))
+        .unwrap()
+        .contains("Use integer money"));
+    assert!(mcp.call("work", &json!({})).is_ok());
+    // a pin through manage, and back
+    let id = mcp
+        .store
+        .db
+        .query_row("SELECT id FROM items LIMIT 1", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    assert!(mcp
+        .call(
+            "manage",
+            &json!({ "action": "pin", "kind": "item", "id": id })
+        )
+        .unwrap()
+        .starts_with("Pinned"));
+    assert!(mcp
+        .call(
+            "manage",
+            &json!({ "action": "unpin", "kind": "item", "id": id })
+        )
+        .unwrap()
+        .starts_with("Unpinned"));
+    // old names still work; a wrong action says so
+    assert_eq!(
+        mcp.call("where_is", &json!({ "query": "x" })).unwrap(),
+        "code:where_is"
+    );
+    assert_eq!(
+        mcp.call("memory", &json!({ "action": "nope" }))
+            .unwrap_err(),
+        "memory: unknown action \"nope\""
+    );
 }
