@@ -12,7 +12,34 @@ pub struct Response {
 }
 
 pub fn get(port: u16, path: &str, timeout: Duration) -> std::io::Result<Response> {
-    request(port, "GET", path, None, timeout)
+    request(
+        port,
+        "GET",
+        path,
+        None,
+        timeout,
+        crate::auth::read_token().as_deref(),
+    )
+}
+
+/// Same, with this token instead of the running worker's.
+pub fn get_with(
+    port: u16,
+    path: &str,
+    timeout: Duration,
+    token: Option<&str>,
+) -> std::io::Result<Response> {
+    request(port, "GET", path, None, timeout, token)
+}
+
+pub fn post_json_with(
+    port: u16,
+    path: &str,
+    body: &str,
+    timeout: Duration,
+    token: Option<&str>,
+) -> std::io::Result<Response> {
+    request(port, "POST", path, Some(body), timeout, token)
 }
 
 pub fn post_json(
@@ -21,7 +48,14 @@ pub fn post_json(
     body: &str,
     timeout: Duration,
 ) -> std::io::Result<Response> {
-    request(port, "POST", path, Some(body), timeout)
+    request(
+        port,
+        "POST",
+        path,
+        Some(body),
+        timeout,
+        crate::auth::read_token().as_deref(),
+    )
 }
 
 fn request(
@@ -30,6 +64,7 @@ fn request(
     path: &str,
     body: Option<&str>,
     timeout: Duration,
+    token: Option<&str>,
 ) -> std::io::Result<Response> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
@@ -37,7 +72,8 @@ fn request(
     stream.set_write_timeout(Some(timeout))?;
     let body = body.unwrap_or("");
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\n\r\n",
+        token.map(|t| format!("{}: {t}\r\n", crate::auth::HEADER)).unwrap_or_default(),
         body.len()
     );
     stream.write_all(head.as_bytes())?;

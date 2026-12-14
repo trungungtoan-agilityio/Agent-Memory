@@ -4,6 +4,7 @@
 //! the same data formats (SQLite schema, `.agentmem/`) and the same CLI,
 //! hooks and MCP tools.
 
+pub mod auth;
 pub mod claude;
 pub mod claude_pid;
 pub mod cli_code;

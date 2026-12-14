@@ -50,7 +50,10 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const when = (ms) => new Date(ms).toLocaleString();
-const api = async (path) => (await fetch(path)).json();
+// the worker's token comes in the address: http://127.0.0.1:37888/#token=… (agent-memory status prints it)
+const TOKEN = new URLSearchParams(location.hash.slice(1)).get("token") || sessionStorage.getItem("am-token") || "";
+if (TOKEN) sessionStorage.setItem("am-token", TOKEN);
+const api = async (path) => (await fetch(path, { headers: { "x-agent-memory-token": TOKEN } })).json();
 
 async function loadStats() {
   const s = await api("/api/stats");
