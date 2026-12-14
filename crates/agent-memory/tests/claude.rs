@@ -227,3 +227,44 @@ fn worker_processor_stores_what_claude_answers() {
         .unwrap()
         .contains("<request n=\"1\">\nfix totals\n</request>"));
 }
+
+#[test]
+fn haiku_without_fallbacks_usage_is_counted_and_capped() {
+    let empty = json!({ "observations": [], "items": [], "updates": [] });
+    let mut ok = reply(empty.clone());
+    ok.1["usage"] =
+        json!({ "input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 100 });
+    let (base, seen) = fake_api(vec![ok.clone(), ok]);
+    let usage = std::env::temp_dir().join(format!("am-usage-claude-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&usage);
+    let mut claude = Claude::with_key(&base, "k", "claude-haiku-5-5", "low");
+    claude.usage_file = Some(usage.clone());
+    claude.daily_limit = 1500;
+    let c = ClaudeCompressor(claude);
+    c.observe(&[], &[event()], &[]).unwrap();
+    // Haiku has no server-side fallbacks: neither the field nor the beta header is sent (#28)
+    let (headers, body) = seen.lock().unwrap()[0].clone();
+    assert!(body.get("fallbacks").is_none(), "{body}");
+    assert!(!headers
+        .iter()
+        .any(|(k, v)| k == "anthropic-beta" && v.contains("server-side-fallback")));
+    assert_eq!(body["model"], "claude-haiku-5-5");
+    assert_eq!(
+        agent_memory::memory::usage::used_today(&usage),
+        (1300, 300, 1)
+    );
+    // the limit (1,500) is reached: the next batch waits without calling the API
+    match c.observe(&[], &[event()], &[]) {
+        Err(CompressError::Later(m)) => assert!(m.contains("daily token limit")),
+        other => panic!(
+            "expected Later, got {:?}",
+            other.map(|_| ()).map_err(|e| e.to_string())
+        ),
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(
+        agent_memory::claude::has_fallbacks("claude-opus-5-5")
+            && agent_memory::claude::has_fallbacks("claude-sonnet-5-5")
+    );
+    assert!(!agent_memory::claude::has_fallbacks("claude-haiku-5-5"));
+}

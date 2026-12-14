@@ -57,7 +57,15 @@ impl Processor {
             .as_ref()
             .map(|p| h.open(&p.repo_id, 30))
             .unwrap_or_default();
-        match compressor.observe(&self.store.prompts_for(&session_id), &events, &open) {
+        // only the requests these events answer: the one in force at the first event, and later ones
+        let all = self.store.prompts_for(&session_id);
+        let first_at = events.first().map(|e| e.created_at).unwrap_or(0);
+        let from = all
+            .iter()
+            .rposition(|p| p.created_at <= first_at)
+            .unwrap_or(0);
+        let prompts: Vec<_> = all[from..].iter().rev().take(5).rev().cloned().collect();
+        match compressor.observe(&prompts, &events, &open) {
             Ok(result) => {
                 let w = Where {
                     session_id: Some(session_id.clone()),
@@ -122,6 +130,10 @@ impl Processor {
                     result.items.len(),
                     result.updates.len()
                 ));
+            }
+            Err(CompressError::Later(m)) => {
+                (self.log)(&format!("compression paused: {m}"));
+                return false;
             }
             Err(e) => {
                 let max = if matches!(e, CompressError::Refused(_)) {

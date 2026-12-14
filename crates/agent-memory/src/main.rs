@@ -59,7 +59,14 @@ fn main() {
             // the compressor needs Claude credentials; without them events are queued
             let compressor = agent_memory::config::load_settings()
                 .ok()
-                .and_then(|s| agent_memory::claude::Claude::from_env(&s.model, &s.effort))
+                .and_then(|s| {
+                    let mut c = agent_memory::claude::Claude::from_env(&s.model, &s.effort)?;
+                    c.usage_file = Some(agent_memory::memory::usage::usage_path(
+                        &agent_memory::config::home_dir(),
+                    ));
+                    c.daily_limit = s.daily_token_limit;
+                    Some(c)
+                })
                 .map(|c| {
                     std::sync::Arc::new(agent_memory::claude::ClaudeCompressor(c))
                         as std::sync::Arc<dyn agent_memory::worker::compressor::Compressor>
