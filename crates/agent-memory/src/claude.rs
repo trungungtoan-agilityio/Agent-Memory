@@ -34,6 +34,22 @@ pub struct Claude {
     pub model: String,
     pub effort: String,
     max_retries: u32,
+    /// where each request's tokens are added up (none: not recorded)
+    pub usage_file: Option<std::path::PathBuf>,
+    /// tokens a day (input + output); 0 = no limit
+    pub daily_limit: u64,
+}
+
+/// Models with server-side refusal fallbacks (Haiku has none, and rejects the field).
+pub fn has_fallbacks(model: &str) -> bool {
+    [
+        "claude-opus-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5",
+        "claude-mythos-5",
+    ]
+    .iter()
+    .any(|p| model.starts_with(p))
 }
 
 impl Claude {
@@ -45,6 +61,8 @@ impl Claude {
             model: model.into(),
             effort: effort.into(),
             max_retries: 2,
+            usage_file: None,
+            daily_limit: 0,
         }
     }
 
@@ -68,6 +86,8 @@ impl Claude {
             model: model.into(),
             effort: effort.into(),
             max_retries: 2,
+            usage_file: None,
+            daily_limit: 0,
         })
     }
 
@@ -78,16 +98,39 @@ impl Claude {
         user: &str,
         schema: Value,
     ) -> Result<T, CompressError> {
-        let body = json!({
+        if let (Some(f), true) = (&self.usage_file, self.daily_limit > 0) {
+            let (i, o, _) = crate::memory::usage::used_today(f);
+            if i + o >= self.daily_limit {
+                return Err(CompressError::Later(format!(
+                    "daily token limit reached ({} tokens); events wait until tomorrow",
+                    self.daily_limit
+                )));
+            }
+        }
+        let mut body = json!({
             "model": self.model,
             "max_tokens": 16000,
             "system": system,
             "messages": [{ "role": "user", "content": user }],
             "output_config": { "effort": self.effort, "format": { "type": "json_schema", "schema": schema } },
-            // on a policy decline the API re-runs the request on a fallback model
-            "fallbacks": "default"
         });
+        if has_fallbacks(&self.model) {
+            // on a policy decline the API re-runs the request on a fallback model
+            body["fallbacks"] = json!("default");
+        }
         let reply = self.post(&body)?;
+        if let Some(f) = &self.usage_file {
+            let u = &reply["usage"];
+            let input = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ]
+            .iter()
+            .filter_map(|k| u[*k].as_u64())
+            .sum();
+            crate::memory::usage::record(f, input, u["output_tokens"].as_u64().unwrap_or(0));
+        }
         match reply["stop_reason"].as_str() {
             Some("refusal") => {
                 return Err(CompressError::Refused(
@@ -129,7 +172,11 @@ impl Claude {
                 .post(&url)
                 .header("content-type", "application/json")
                 .header("anthropic-version", API_VERSION);
-            let mut betas = vec![FALLBACK_BETA];
+            let mut betas: Vec<&str> = if body.get("fallbacks").is_some() {
+                vec![FALLBACK_BETA]
+            } else {
+                Vec::new()
+            };
             req = match &self.auth {
                 Auth::ApiKey(k) => req.header("x-api-key", k),
                 Auth::Bearer(t) => {
@@ -137,7 +184,9 @@ impl Claude {
                     req.header("authorization", &format!("Bearer {t}"))
                 }
             };
-            req = req.header("anthropic-beta", &betas.join(","));
+            if !betas.is_empty() {
+                req = req.header("anthropic-beta", &betas.join(","));
+            }
             let result = req.send(body.to_string());
             let (status, retry_after, text) = match result {
                 Ok(mut res) => {

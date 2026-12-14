@@ -15,6 +15,8 @@ pub struct Settings {
     pub skip_tools: Vec<String>,
     pub context: ContextSettings,
     pub max_attempts: u32,
+    /// Compression tokens a day (input + output); 0 = no limit.
+    pub daily_token_limit: u64,
     /// Extra globs whose content is never stored or sent (added to the built-in list).
     pub never_send: Vec<String>,
     pub guard: GuardSettings,
@@ -88,18 +90,25 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             port: 37888,
-            model: "claude-opus-5-5".into(),
+            // compression is summarising: the small model does it at a fraction of the cost (#28)
+            model: "claude-haiku-5-5".into(),
             effort: "low".into(),
             batch_size: 10,
             max_tool_chars: 6000,
             skip_tools: vec![
                 "TodoWrite".into(),
+                // reading and searching are many calls of little value to remember (#28)
+                "Read".into(),
+                "Grep".into(),
+                "Glob".into(),
+                "LS".into(),
                 "ListMcpResourcesTool".into(),
                 "mcp__agent-memory__*".into(),
                 "mcp__plugin_agent-memory*".into(),
             ],
             context: ContextSettings::default(),
             max_attempts: 3,
+            daily_token_limit: 2_000_000,
             never_send: Vec::new(),
             guard: GuardSettings::default(),
             code_map: CodeMapSettings::default(),

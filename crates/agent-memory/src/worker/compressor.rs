@@ -30,13 +30,15 @@ pub enum CompressError {
     /// The model declined; retrying the same input will not help.
     Refused(String),
     Failed(String),
+    /// Not now (daily limit): the events stay pending and are not counted as a failure.
+    Later(String),
 }
 
 impl std::fmt::Display for CompressError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CompressError::Refused(m) => write!(f, "model declined: {m}"),
-            CompressError::Failed(m) => write!(f, "{m}"),
+            CompressError::Failed(m) | CompressError::Later(m) => write!(f, "{m}"),
         }
     }
 }

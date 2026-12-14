@@ -146,6 +146,19 @@ fn processor(
     }
 }
 
+/// The skip list without the read tools (skipped by default since #28), for tests that send them.
+fn keep_reads() -> Vec<String> {
+    [
+        "TodoWrite",
+        "ListMcpResourcesTool",
+        "mcp__agent-memory__*",
+        "mcp__plugin_agent-memory*",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
 fn ingest_for(db: &Path, settings: Settings, registry: Option<Arc<Registry>>) -> Ingest {
     Ingest::new(
         Store::open(db).unwrap(),
@@ -164,6 +177,7 @@ fn ingest_privacy_skips_batches_and_summary() {
     let db = temp().join("m.db");
     let settings = Settings {
         batch_size: 3,
+        skip_tools: keep_reads(),
         ..Settings::default()
     };
     let ing = ingest_for(&db, settings, None);
@@ -197,6 +211,12 @@ fn ingest_privacy_skips_batches_and_summary() {
     while p.step() {}
     p.summarize("s1");
     assert_eq!(*fake.batches.lock().unwrap(), [3, 1]);
+    assert!(
+        ["Read", "Grep", "Glob", "LS"]
+            .iter()
+            .all(|t| Settings::default().skip_tools.iter().any(|s| s == t)),
+        "#28"
+    );
     let s = Store::open(&db).unwrap();
     assert_eq!(
         s.prompts_for("s1")
@@ -708,6 +728,7 @@ fn secrets_never_reach_memory() {
         &db,
         Settings {
             never_send: vec!["config/prod.*".into()],
+            skip_tools: keep_reads(),
             ..Settings::default()
         },
         None,
@@ -743,7 +764,14 @@ fn team_config_applies_per_repository() {
         r#"{ "port": 1, "neverSend": ["fixtures/customers/**"], "skipTools": ["Glob"], "guard": { "mode": "warn" }, "maxToolChars": 100 }"#,
     )
     .unwrap();
-    let mut ing = ingest_for(&dir.join("m.db"), Settings::default(), None);
+    let mut ing = ingest_for(
+        &dir.join("m.db"),
+        Settings {
+            skip_tools: keep_reads(),
+            ..Settings::default()
+        },
+        None,
+    );
     // the person keeps their own value; lists add up
     ing.personal = json!({ "maxToolChars": 200, "skipTools": ["LS"] });
     let cwd = repo.to_string_lossy().to_string();

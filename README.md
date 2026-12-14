@@ -199,11 +199,12 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
 ```json
 {
   "port": 37888,
-  "model": "claude-opus-5-5",
+  "model": "claude-haiku-5-5",
   "effort": "low",
   "batchSize": 10,
   "maxToolChars": 6000,
-  "skipTools": ["TodoWrite", "ListMcpResourcesTool", "mcp__agent-memory__*"],
+  "skipTools": ["TodoWrite", "Read", "Grep", "Glob", "LS", "ListMcpResourcesTool", "mcp__agent-memory__*"],
+  "dailyTokenLimit": 2000000,
   "context": { "summaries": 5, "observations": 30, "tokenBudget": 4000 },
   "maxAttempts": 3,
   "neverSend": ["config/prod.*"],
@@ -212,8 +213,10 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
 }
 ```
 
-- `model` / `effort`: the compression model. `effort: "low"` keeps it cheap; for a cheaper model set e.g. `"model": "claude-haiku-5-5"`.
-- Requests use server-side refusal fallbacks (`fallbacks: "default"`), so a declined batch is retried on a fallback model inside the same call.
+- `model` / `effort`: the compression model. The default, Claude Haiku 5.5 at `effort: "low"`, costs about 1/40 of Claude Opus 5.5; for richer summaries set `"model": "claude-sonnet-5-5"` or `"claude-opus-5-5"`.
+- On models that have them (Opus, Sonnet 5.5, Fable), requests use server-side refusal fallbacks (`fallbacks: "default"`), so a declined batch is retried on a fallback model inside the same call. Haiku has none, so none are sent.
+- Each batch sends only the requests the events answer (the one in force at the first event and later ones, at most 5), not every prompt of the session. Reading and searching tools (`Read`, `Grep`, `Glob`, `LS`) are skipped by default.
+- `dailyTokenLimit`: compression tokens a day (input + output, `0` = no limit). When reached, events wait until the next day instead of failing; tokens used per day are kept in `~/.agent-memory/usage.json`.
 
 ### Team settings: `.agentmem/config.json`
 
