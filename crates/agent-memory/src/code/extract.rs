@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
 /// Bump when the output changes: indexes and cached parses are rebuilt.
-pub const EXTRACT_VERSION: u32 = 1010;
+pub const EXTRACT_VERSION: u32 = 1011;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
@@ -458,10 +458,80 @@ impl<'a> Walker<'a> {
             m
         } else if object.is_some() && matches!(name, "get" | "post" | "put" | "patch" | "delete") {
             name.to_uppercase()
+        } else if (name == "goto" && object.is_some())
+            || (name == "visit" && object.as_deref() == Some("cy"))
+        {
+            // E2E navigation: page.goto("/receipts"), cy.visit("/receipts")
+            "PAGE".to_string()
+        } else if matches!(name, "push" | "replace" | "navigate" | "prefetch")
+            && object
+                .as_deref()
+                .is_some_and(|o| o == "router" || o.ends_with(".router") || o == "navigation")
+        {
+            // app navigation: router.push("/receipts")
+            "PAGE".to_string()
         } else {
             return None;
         };
         Some(format!("{method} {path}"))
+    }
+
+    /// `data-testid="pay"` (and data-test, data-cy, testID, nativeID) declares a test id;
+    /// `<Link href="/receipts">` navigates to a page.
+    fn jsx_attribute(&mut self, node: Node, scope: Option<usize>) {
+        let mut c = node.walk();
+        let parts: Vec<Node> = node.named_children(&mut c).collect();
+        let (Some(name), Some(value)) = (parts.first(), parts.get(1)) else {
+            return;
+        };
+        let Some(v) = self.string_value(Some(*value)) else {
+            return;
+        };
+        match self.text(*name) {
+            "data-testid" | "data-test" | "data-cy" | "data-test-id" | "testID" | "nativeID" => {
+                self.add_edge(scope, "testid", &v, node, None)
+            }
+            "href" | "to" if v.starts_with('/') => {
+                if let Some(p) = super::api::clean_url(&v) {
+                    self.add_edge(scope, "request", &format!("PAGE {p}"), node, None)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The test id a test selects: getByTestId("pay"), cy.get('[data-cy="pay"]'), by.id("pay").
+    fn selected_testid(
+        &self,
+        name: &str,
+        object: &Option<String>,
+        first: &Option<String>,
+    ) -> Option<String> {
+        let first = first.as_ref()?;
+        if name.contains("ByTestId")
+            || name.contains("ByTestID")
+            || (name == "id" && object.as_deref() == Some("by"))
+        {
+            return Some(first.clone());
+        }
+        if matches!(
+            name,
+            "get" | "find" | "locator" | "$" | "$$" | "querySelector" | "querySelectorAll"
+        ) {
+            for attr in ["data-testid", "data-test", "data-cy", "data-test-id"] {
+                if let Some(rest) = first.split(&format!("[{attr}=")).nth(1) {
+                    let v: String = rest
+                        .trim_start_matches(['"', '\''])
+                        .chars()
+                        .take_while(|c| !matches!(c, '"' | '\'' | ']'))
+                        .collect();
+                    if !v.is_empty() {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn decorator_call(&self, d: Node) -> Option<(String, Option<String>)> {
@@ -561,6 +631,9 @@ impl<'a> Walker<'a> {
     fn visit(&mut self, node: Node, scope: Option<usize>) {
         if node.kind() == "pair" && self.graphql_resolvers(node) {
             return;
+        }
+        if node.kind() == "jsx_attribute" {
+            self.jsx_attribute(node, scope);
         }
         let mut next = scope;
         let exported = node
@@ -956,6 +1029,30 @@ impl<'a> Walker<'a> {
                     // requests: fetch("/api/x", { method: "POST" }), axios.post(`${base}/x/${id}`)
                     if let Some(req) = self.request(&name, &object, &args) {
                         self.add_edge(scope, "request", &req, node, None);
+                    }
+                    // Cypress: cy.request("POST", "/api/x"), cy.intercept("GET", "/api/x")
+                    if matches!(name.as_str(), "request" | "intercept")
+                        && object.as_deref() == Some("cy")
+                        && args.len() >= 2
+                    {
+                        let m = self
+                            .string_value(args.first().copied())
+                            .filter(|m| m.chars().all(|c| c.is_ascii_alphabetic()));
+                        let u = self
+                            .url_text(args[1])
+                            .and_then(|u| super::api::clean_url(&u));
+                        if let (Some(m), Some(u)) = (m, u) {
+                            self.add_edge(
+                                scope,
+                                "request",
+                                &format!("{} {u}", m.to_uppercase()),
+                                node,
+                                None,
+                            );
+                        }
+                    }
+                    if let Some(id) = self.selected_testid(&name, &object, &first) {
+                        self.add_edge(scope, "selects", &id, node, None);
                     }
                     // events
                     if object.is_some()

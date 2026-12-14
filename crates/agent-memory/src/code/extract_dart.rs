@@ -257,6 +257,14 @@ impl<'a> Dart<'a> {
                 {
                     let kind = if self.in_widget { "render" } else { "new" };
                     self.out.edge(scope, kind, &t, node, None);
+                    if matches!(t.as_str(), "Key" | "ValueKey") {
+                        let k = node
+                            .child_by_field_name("arguments")
+                            .and_then(|a| a.named_child(0));
+                        if let Some(k) = self.string(k, false) {
+                            self.out.edge(scope, "testid", &k, node, None);
+                        }
+                    }
                 }
                 if let Some(a) = node.child_by_field_name("arguments") {
                     self.visit(a, scope);
@@ -359,6 +367,26 @@ impl<'a> Dart<'a> {
             return;
         };
         let first = self.string(args.first().copied(), false);
+        // keys: Key('pay') in a widget declares a test id; find.byKey(Key('pay')) selects it
+        if obj.is_none() && matches!(name.as_str(), "Key" | "ValueKey") {
+            if let Some(k) = self.string(args.first().copied(), false) {
+                self.out.edge(scope, "testid", &k, node, None);
+            }
+        }
+        if name == "byKey" && obj.as_deref() == Some("find") {
+            let inner = args.first().and_then(|a| match a.kind() {
+                "call_expression" => a
+                    .child_by_field_name("arguments")
+                    .and_then(|x| x.named_child(0)),
+                "const_object_expression" | "new_expression" => a
+                    .child_by_field_name("arguments")
+                    .and_then(|x| x.named_child(0)),
+                _ => None,
+            });
+            if let Some(k) = self.string(inner, false) {
+                self.out.edge(scope, "selects", &k, node, None);
+            }
+        }
         // tests
         if obj.is_none() && TESTS.contains(&name.as_str()) {
             if let Some(title) = first.clone() {

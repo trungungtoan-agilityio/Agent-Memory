@@ -58,6 +58,7 @@
 - [x] P1.4 Dart/Flutter (widget, render trong `build()`, `GoRoute`, `dio`/`http`, `testWidgets`; bỏ qua file sinh tự động)
 - [x] P1.5 Workspace nhiều repo (`workspace.repos` trong `.agentmem/config.json`, `where --workspace`, impact nối route backend → code web/mobile và test ở repo khác)
 - [x] P1.6 Hợp đồng API: tRPC (router lồng nhau), OpenAPI `createRoute`, GraphQL (Apollo, graphene, strawberry, gqlgen, tài liệu `gql` và chuỗi Python), nối với nơi gọi trong cùng repo và qua workspace
+- [x] P1.8 Map test E2E (Playwright, Cypress, Detox, Flutter integration_test, Playwright-Python) vào trang, component và feature qua điều hướng và test id
 - [x] P1.7 `impact --diff` cho cả branch/PR (Markdown, checklist test) và GitHub Action comment lên PR
 
 ## Cho team

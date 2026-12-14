@@ -553,6 +553,37 @@ impl CodeIndex {
                     })
                     .collect()
             };
+            // test selectors meet the code that declares the test id (outside tests)
+            let testids: HashMap<String, (i64, Option<i64>)> = {
+                let mut st = self.db.prepare(
+                    // a key written in a Flutter build() belongs to the widget
+                    "SELECT e.target, e.file_id, CASE WHEN s.name = 'build' AND s.parent_id IS NOT NULL THEN s.parent_id ELSE e.from_symbol_id END
+                     FROM edges e JOIN files f ON f.id = e.file_id LEFT JOIN symbols s ON s.id = e.from_symbol_id
+                     WHERE e.kind = 'testid' AND f.is_test = 0 ORDER BY e.id",
+                )?;
+                let rows = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                    ))
+                })?;
+                let mut m = HashMap::new();
+                for (t, f, s) in rows.flatten() {
+                    m.entry(t).or_insert((f, s));
+                }
+                m
+            };
+            for (id, _, kind, target, _) in &edges {
+                if kind != "selects" {
+                    continue;
+                }
+                let hit = testids.get(target);
+                if hit.is_some() {
+                    resolved += 1;
+                }
+                update.execute(params![hit.map(|h| h.0), hit.and_then(|h| h.1), id])?;
+            }
             for (id, _, kind, target, _) in &edges {
                 if kind != "request" {
                     continue;
@@ -571,7 +602,7 @@ impl CodeIndex {
                 update.execute(params![hit.map(|h| h.1), hit.map(|h| h.0), id])?;
             }
             for (id, file_id, kind, target, _) in &edges {
-                if kind == "import" || kind == "request" {
+                if matches!(kind.as_str(), "import" | "request" | "testid" | "selects") {
                     continue;
                 }
                 let name = target.rsplit('.').next().unwrap_or(target);
