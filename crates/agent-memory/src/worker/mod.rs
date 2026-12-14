@@ -77,6 +77,56 @@ pub fn run(compressor: Option<Arc<dyn Compressor>>) -> Result<(), String> {
     })?;
     let logf: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(log);
     let registry = Registry::new(&home, settings.code_map.max_files, true, logf.clone());
+    // presence: every 5 minutes, publish this machine's work for trees whose team shares it
+    {
+        let (registry, db, log) = (registry.clone(), db.clone(), logf.clone());
+        std::thread::Builder::new()
+            .name("presence".into())
+            .spawn(move || {
+                // what was pushed last per tree: nothing new → no push (except an hourly refresh)
+                let mut last: HashMap<PathBuf, (Vec<crate::memory::presence::Work>, i64)> =
+                    HashMap::new();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(300));
+                    for root in registry.list() {
+                        if !crate::config::settings_for(Some(&root))
+                            .is_ok_and(|s| s.presence.enabled)
+                        {
+                            continue;
+                        }
+                        let Ok(store) = Store::open(&db) else {
+                            continue;
+                        };
+                        use crate::memory::presence;
+                        let now = now_ms();
+                        let id = presence::machine_id(&root);
+                        let key = crate::code::git::repo_key(&root)
+                            .to_string_lossy()
+                            .into_owned();
+                        let work = presence::local_work(&store, &key, now);
+                        if last
+                            .get(&root)
+                            .is_some_and(|(w, at)| *w == work && now - at < 3_600_000)
+                        {
+                            continue;
+                        }
+                        let me = presence::Presence {
+                            id: id.clone(),
+                            who: presence::who(&root, &id),
+                            updated_at: now,
+                            work: work.clone(),
+                        };
+                        match presence::publish(&root, &me, now) {
+                            Ok(()) => {
+                                last.insert(root.clone(), (work, now));
+                            }
+                            Err(e) => log(&format!("presence {}: {e}", root.display())),
+                        }
+                    }
+                }
+            })
+            .expect("presence thread");
+    }
     let ctx: Arc<dyn HistoryContext> = Arc::new(Context {
         registry: registry.clone(),
     });

@@ -45,6 +45,7 @@ Claude can look further back on its own with the MCP tools `search`, `timeline`,
   ```
   Items a person writes (`decide`, `bug`, `record`, `update`, `forget`) go straight to `history/`. The inbox also shows up in the pull request, so a reviewer can accept or delete files there.
 - **Size**: every shared text (summary, a detail, a step note) is cut to `team.maxText` characters (default 4000), a title to 200.
+- **Across machines** (opt-in, `"presence": { "enabled": true }` in `.agentmem/config.json`): each machine keeps one small JSON file (who, files edited or claimed in the last 2 hours, branch) on the branch `agentmem/presence` of `origin`, written with git plumbing (the working tree and current branch are never touched) and pushed every 5 minutes when it changed. `who_is_working`, `agent-memory presence` and the edit guard then show teammates on other machines editing or claiming the same file. Files not updated for a day are dropped.
 - The code index itself is not shared: each machine builds it (fast, from the parse cache).
 
 ## History: features, decisions, bugs

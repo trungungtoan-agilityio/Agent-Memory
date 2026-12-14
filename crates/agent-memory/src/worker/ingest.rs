@@ -58,6 +58,8 @@ pub struct Ingest {
     /// Called at session start with the working tree (git sync, team import).
     pub on_session_start: Option<SessionStartHook>,
     warned: Mutex<HashMap<String, HashSet<String>>>,
+    /// teammates' presence per working tree, read at most once a minute
+    presence: Mutex<HashMap<PathBuf, (std::time::Instant, Vec<crate::memory::presence::Presence>)>>,
     placed: Mutex<HashMap<String, i64>>,
 }
 
@@ -79,6 +81,7 @@ impl Ingest {
             processor,
             on_session_start: None,
             warned: Mutex::new(HashMap::new()),
+            presence: Mutex::new(HashMap::new()),
             placed: Mutex::new(HashMap::new()),
         }
     }
@@ -322,10 +325,43 @@ impl Ingest {
                 )
             })
             .collect();
-        let keys: Vec<String> = others
+        let mut notes = notes;
+        let mut keys: Vec<String> = others
             .iter()
             .map(|o| format!("other:{}", o.session_id))
             .collect();
+        // teammates on other machines (agentmem/presence, read from the local ref)
+        if let (true, Some(r)) = (settings.presence.enabled, &rel) {
+            let root = tree.root.clone();
+            let all = {
+                let mut cache = self.presence.lock().unwrap();
+                let fresh = cache
+                    .get(&root)
+                    .is_some_and(|(t, _)| t.elapsed().as_secs() < 60);
+                if !fresh {
+                    cache.insert(
+                        root.clone(),
+                        (
+                            std::time::Instant::now(),
+                            crate::memory::presence::read(&root, now_ms()),
+                        ),
+                    );
+                }
+                cache.get(&root).map(|(_, v)| v.clone()).unwrap_or_default()
+            };
+            let me = crate::memory::presence::machine_id(&root);
+            for (p, w) in crate::memory::presence::others_on(&all, &me, r) {
+                let mins = ((now_ms() - w.at) / 60_000).max(1);
+                notes.push(format!(
+                    "- {} on another machine {} this file {mins} min ago (branch {}){}. Coordinate before changing it.",
+                    p.who,
+                    if w.kind == "claim" { "claimed" } else { "edited" },
+                    w.branch.as_deref().unwrap_or("?"),
+                    w.note.as_ref().map(|n| format!(": {n}")).unwrap_or_default()
+                ));
+                keys.push(format!("remote:{}", p.id));
+            }
+        }
         let input: EditInput = serde_json::from_value(input_v).unwrap_or_default();
         let mut warned = self.warned.lock().unwrap();
         let set = warned.entry(b.session_id.clone()).or_default();

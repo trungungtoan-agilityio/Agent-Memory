@@ -60,6 +60,7 @@
 - [x] P1.6 Hợp đồng API: tRPC (router lồng nhau), OpenAPI `createRoute`, GraphQL (Apollo, graphene, strawberry, gqlgen, tài liệu `gql` và chuỗi Python), nối với nơi gọi trong cùng repo và qua workspace
 - [x] P1.8 Map test E2E (Playwright, Cypress, Detox, Flutter integration_test, Playwright-Python) vào trang, component và feature qua điều hướng và test id
 - [x] P1.9 GitHub: PR đã merge (cả squash) và issue nhãn bug vào lịch sử, `Fixes #n`, mã ticket từ tên branch (`github sync`, `github.autoSync`)
+- [x] P1.10 Thấy nhau giữa các máy qua branch `agentmem/presence` (opt-in), hiện trong `who_is_working`, `agent-memory presence` và guard khi sửa file
 - [x] P1.7 `impact --diff` cho cả branch/PR (Markdown, checklist test) và GitHub Action comment lên PR
 
 ## Cho team

@@ -374,6 +374,46 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                 }
             }
         }
+        "presence" => {
+            use crate::memory::presence;
+            let root = git_root()?;
+            let id = presence::machine_id(&root);
+            let now = now_ms();
+            match rest.first().map(String::as_str) {
+                Some("push") => {
+                    let store = open_store()?;
+                    let key = crate::code::git::repo_key(&root)
+                        .to_string_lossy()
+                        .into_owned();
+                    let me = presence::Presence {
+                        id: id.clone(),
+                        who: presence::who(&root, &id),
+                        updated_at: now,
+                        work: presence::local_work(&store, &key, now),
+                    };
+                    presence::publish(&root, &me, now)?;
+                    println!(
+                        "published {} entries to {} as {}",
+                        me.work.len(),
+                        presence::BRANCH,
+                        me.who
+                    );
+                }
+                None | Some("show") => {
+                    presence::fetch(&root)?;
+                    let text = presence::format(&presence::read(&root, now), &id, now);
+                    println!(
+                        "{}",
+                        if text.is_empty() {
+                            "nobody else is working on this repository".to_string()
+                        } else {
+                            text.trim().to_string()
+                        }
+                    );
+                }
+                _ => return Err("usage: agent-memory presence [show|push]".into()),
+            }
+        }
         "github" => {
             if rest.first().map(String::as_str) != Some("sync") {
                 return Err("usage: agent-memory github sync".into());
