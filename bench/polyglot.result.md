@@ -54,3 +54,10 @@ Most of midday's requests go to outside APIs (GitHub, banking providers, fonts) 
 | saleor | GraphQL fields (graphene) / documents in tests | 448 / 1,464 | 1,440 of 1,464 |
 
 `agent-memory impact CheckoutComplete` (saleor) → `GQL checkoutComplete` and the test files whose GraphQL documents call it (0.5 s).
+
+## Environment variables and infra (P1.11)
+
+| Repository | Env reads in code | Linked to a definition | Infra symbols |
+|---|---|---|---|
+| midday | 510 | 388 | 278 env, 20 CI jobs, 1 compose service |
+| saleor | 275 | 59 (its `.env.example` lists few) | 70 env, 34 CI jobs, 10 compose services |

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
 /// Bump when the output changes: indexes and cached parses are rebuilt.
-pub const EXTRACT_VERSION: u32 = 1011;
+pub const EXTRACT_VERSION: u32 = 1012;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
@@ -631,6 +631,23 @@ impl<'a> Walker<'a> {
     fn visit(&mut self, node: Node, scope: Option<usize>) {
         if node.kind() == "pair" && self.graphql_resolvers(node) {
             return;
+        }
+        // environment variables: process.env.DATABASE_URL, import.meta.env.VITE_API, process.env["X"]
+        if matches!(node.kind(), "member_expression" | "subscript_expression") {
+            if let Some(obj) = node.child_by_field_name("object") {
+                if matches!(
+                    self.text(obj),
+                    "process.env" | "import.meta.env" | "Bun.env"
+                ) {
+                    let name = node
+                        .child_by_field_name("property")
+                        .map(|p| self.text(p).to_string())
+                        .or_else(|| self.string_value(node.child_by_field_name("index")));
+                    if let Some(n) = name {
+                        self.add_edge(scope, "env", &n, node, None);
+                    }
+                }
+            }
         }
         if node.kind() == "jsx_attribute" {
             self.jsx_attribute(node, scope);

@@ -251,6 +251,9 @@ thread_local! {
 }
 
 fn parse_one(lang: Lang, text: &[u8]) -> Option<Extraction> {
+    if let Some(kind) = lang.infra() {
+        return Some(super::extract_infra::extract_infra(kind, text));
+    }
     PARSERS.with(|cell| {
         let mut parsers = cell.borrow_mut();
         if !parsers.iter().any(|(l, _)| *l == lang) {

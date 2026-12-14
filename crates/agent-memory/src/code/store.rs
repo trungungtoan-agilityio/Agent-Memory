@@ -553,6 +553,49 @@ impl CodeIndex {
                     })
                     .collect()
             };
+            // environment variables meet where they are defined (.env examples first)
+            let envs: HashMap<String, (i64, i64)> = {
+                let mut st = self.db.prepare(
+                    "SELECT s.name, s.file_id, s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.kind = 'env'
+                     ORDER BY CASE WHEN f.path LIKE '%.env%' THEN 0 ELSE 1 END, f.path, s.start_line",
+                )?;
+                let rows = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })?;
+                let mut m = HashMap::new();
+                for (n, f, s) in rows.flatten() {
+                    m.entry(n).or_insert((f, s));
+                }
+                m
+            };
+            for (id, file_id, kind, target, _) in &edges {
+                match kind.as_str() {
+                    "env" | "defines" => {
+                        let hit = envs.get(target);
+                        if hit.is_some() {
+                            resolved += 1;
+                        }
+                        update.execute(params![hit.map(|h| h.0), hit.map(|h| h.1), id])?;
+                    }
+                    // exact names: var.db_password, aws_db_instance.main, module.network
+                    "uses" => {
+                        let hit = by_name.get(target).and_then(|c| {
+                            c.iter()
+                                .find(|s| s.file_id == *file_id)
+                                .or_else(|| c.iter().find(|s| !s.is_test))
+                        });
+                        if hit.is_some() {
+                            resolved += 1;
+                        }
+                        update.execute(params![hit.map(|h| h.file_id), hit.map(|h| h.id), id])?;
+                    }
+                    _ => {}
+                }
+            }
             // test selectors meet the code that declares the test id (outside tests)
             let testids: HashMap<String, (i64, Option<i64>)> = {
                 let mut st = self.db.prepare(
@@ -602,7 +645,10 @@ impl CodeIndex {
                 update.execute(params![hit.map(|h| h.1), hit.map(|h| h.0), id])?;
             }
             for (id, file_id, kind, target, _) in &edges {
-                if matches!(kind.as_str(), "import" | "request" | "testid" | "selects") {
+                if matches!(
+                    kind.as_str(),
+                    "import" | "request" | "testid" | "selects" | "env" | "defines" | "uses"
+                ) {
                     continue;
                 }
                 let name = target.rsplit('.').next().unwrap_or(target);

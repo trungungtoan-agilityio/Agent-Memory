@@ -1051,3 +1051,73 @@ fn e2e_tests_map_to_pages_components_and_features() {
         receipts.tests
     );
 }
+
+#[test]
+fn environment_variables_link_code_and_infra() {
+    let files: Vec<(String, String)> = [
+        (".env.example", "DATABASE_URL=\nSTRIPE_KEY=\n"),
+        (".env", "DATABASE_URL=postgres://real:secret@prod/db\n"),
+        ("docker-compose.yml", "services:\n  api:\n    image: shop/api\n    environment:\n      DATABASE_URL: ${DATABASE_URL}\n  worker:\n    image: shop/worker\n"),
+        ("k8s/api.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\nspec:\n  template:\n    spec:\n      containers:\n        - name: api\n          env:\n            - name: DATABASE_URL\n              valueFrom:\n                secretKeyRef:\n                  name: db\n"),
+        ("infra/main.tf", "variable \"db_password\" {}\nresource \"aws_db_instance\" \"main\" {\n  password = var.db_password\n}\n"),
+        ("web/src/db.ts", "export const db = connect(process.env.DATABASE_URL);\nexport const stripe = new Stripe(process.env[\"STRIPE_KEY\"]);\n"),
+        ("api/db.go", "package api\n\nimport \"os\"\n\nfunc Open() { connect(os.Getenv(\"DATABASE_URL\")) }\n"),
+        ("worker/db.py", "import os\n\nURL = os.environ[\"DATABASE_URL\"]\nKEY = os.getenv(\"STRIPE_KEY\")\n"),
+        ("mobile/lib/env.dart", "const api = String.fromEnvironment('API_URL');\n"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let code = service(&files);
+    let idx = &code.index;
+    let files_indexed: Vec<String> = list_source_files(&code.root);
+    assert!(
+        !files_indexed.contains(&".env".to_string()),
+        "the real .env is never read"
+    );
+    assert!(files_indexed.contains(&".env.example".to_string()));
+    // DATABASE_URL: defined in .env.example, compose and k8s; read from TS, Go and Python
+    let defs = code.info("DATABASE_URL", 30);
+    assert_eq!(
+        defs.len(),
+        3,
+        "{:?}",
+        defs.iter().map(|d| &d.symbol.path).collect::<Vec<_>>()
+    );
+    let users: Vec<String> = defs
+        .iter()
+        .flat_map(|d| d.used_by.iter().map(|u| format!("{}:{}", u.2, u.0)))
+        .collect();
+    for u in [
+        "web/src/db.ts:env",
+        "api/db.go:env",
+        "worker/db.py:env",
+        "docker-compose.yml:defines",
+        "docker-compose.yml:env",
+        "k8s/api.yaml:defines",
+    ] {
+        assert!(users.contains(&u.to_string()), "{u}: {users:?}");
+    }
+    let r = impact_of(idx, &resolve_targets(idx, "DATABASE_URL"), 2);
+    for f in ["web/src/db.ts", "api/db.go", "worker/db.py"] {
+        assert!(
+            r.files.contains(&f.to_string()) || r.direct.iter().any(|p| p.path == f),
+            "{f}: {}",
+            format_impact(&r)
+        );
+    }
+    // infra symbols and Terraform references
+    assert!(kinds(idx, "api").contains(&"service".to_string()));
+    assert_eq!(kinds(idx, "Deployment/api"), ["resource"]);
+    let var = &code.info("var.db_password", 30)[0];
+    assert!(
+        var.used_by
+            .iter()
+            .any(|u| u.0 == "uses" && u.1 == "aws_db_instance.main"),
+        "{:?}",
+        var.used_by
+    );
+    // nothing from the real .env leaked into the index
+    let dump = format!("{:?}", code.where_is("postgres secret prod", 20, &[], true));
+    assert!(!dump.contains("secret@prod"));
+}

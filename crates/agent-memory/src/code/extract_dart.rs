@@ -367,6 +367,15 @@ impl<'a> Dart<'a> {
             return;
         };
         let first = self.string(args.first().copied(), false);
+        // environment: String.fromEnvironment('API_URL'), dotenv.get('X')
+        let env_call = (obj.as_deref() == Some("String")
+            || obj.as_deref() == Some("bool")
+            || obj.as_deref() == Some("int"))
+            && name == "fromEnvironment"
+            || (obj.as_deref() == Some("dotenv") && name == "get");
+        if let (true, Some(v)) = (env_call, first.clone()) {
+            self.out.edge(scope, "env", &v, node, None);
+        }
         // keys: Key('pay') in a widget declares a test id; find.byKey(Key('pay')) selects it
         if obj.is_none() && matches!(name.as_str(), "Key" | "ValueKey") {
             if let Some(k) = self.string(args.first().copied(), false) {
