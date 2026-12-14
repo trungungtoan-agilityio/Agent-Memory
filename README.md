@@ -93,11 +93,12 @@ Besides observations, the compressor keeps **items** for each repository (identi
 
 agent-memory also keeps an index of the code itself, so Claude can find existing code instead of grepping file by file (and rewriting what already exists).
 
-- Parses **TypeScript, TSX, JavaScript, Go, Python and Dart/Flutter** with tree-sitter (native, on all cores).
+- Parses **TypeScript, TSX, JavaScript, Go, Python, Dart/Flutter, Java and Kotlin** with tree-sitter (native, on all cores).
 - Records functions, classes, methods, components, types, routes, event emit/listen by name, tests, imports, calls, `new` and JSX renders.
   - TS/JS: Express-style routes and Nest decorators; Jest/Vitest/Mocha tests.
   - Go: structs, interfaces, methods as `Type.Method`; routes of net/http (`"POST /x"` patterns too), gin, echo, chi, fiber and gorilla/mux, with `Group` prefixes and handlers inside wrappers; `TestX` and `t.Run` subtests.
   - Dart/Flutter: widgets (`StatelessWidget`, `StatefulWidget`, `State`, Riverpod/Hooks widgets) as components, widgets built in `build()` as renders, `GoRoute(path: …)` screens, `dio`/`http` requests, `group`/`test`/`testWidgets`/`blocTest`; `package:` imports resolve to `lib/`.
+  - Java/Kotlin: classes, interfaces, enums, objects, methods as `Class.method`; Spring and JAX-RS routes (class `@RequestMapping` prefix), Ktor routing (`route("/x") { get("/y") }`); Retrofit interfaces, RestTemplate/WebClient/Ktor client calls as requests; JUnit tests; Compose `@Composable` functions as components and the widgets they call as renders; imports by package (a member or nested-class import resolves to its class file, a package import to the package folder).
   - Python: classes, methods, docstrings; FastAPI and Flask routes (with `APIRouter(prefix=…)` / `Blueprint(url_prefix=…)`), Django `path()`; pytest `test_*` and `Test*` classes.
 - **Next.js**: App Router `page` files as `PAGE /path` and `route` handlers as `GET /path`, …; Pages Router files and `pages/api` (for folders with a `next.config.*`).
 - **Requests meet routes**: `fetch(\`${API}/receipts/${id}\`, { method: "POST" })`, `axios.get(…)`, `api.post(…)`, Python `requests`/`httpx`/test-client calls and Go `http.Get`/`http.NewRequest`/resty are recorded as requests and linked to the route with the same method and path (`:id`, `{id}`, `[id]`, `<int:id>` are the same; a base-URL or `/api` prefix on one side is tolerated). So `impact` of a backend function reaches the route, the web code that calls it and the API tests that hit it.

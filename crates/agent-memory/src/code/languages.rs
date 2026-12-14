@@ -11,6 +11,8 @@ pub enum Lang {
     Go,
     Python,
     Dart,
+    Java,
+    Kotlin,
     DotEnv,
     Dockerfile,
     Yaml,
@@ -26,6 +28,8 @@ impl Lang {
             Lang::Go => "go",
             Lang::Python => "python",
             Lang::Dart => "dart",
+            Lang::Java => "java",
+            Lang::Kotlin => "kotlin",
             Lang::DotEnv => "dotenv",
             Lang::Dockerfile => "dockerfile",
             Lang::Yaml => "yaml",
@@ -54,6 +58,8 @@ impl Lang {
             Lang::Go => tree_sitter_go::LANGUAGE.into(),
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
             Lang::Dart => tree_sitter_dart::LANGUAGE.into(),
+            Lang::Java => tree_sitter_java::LANGUAGE.into(),
+            Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
             Lang::DotEnv | Lang::Dockerfile | Lang::Yaml | Lang::Terraform => {
                 unreachable!("{} files are read without a grammar", self.name())
             }
@@ -124,6 +130,8 @@ pub fn language_for(path: &str) -> Option<Lang> {
         "go" => Some(Lang::Go),
         "py" | "pyi" => Some(Lang::Python),
         "dart" => Some(Lang::Dart),
+        "java" => Some(Lang::Java),
+        "kt" | "kts" => Some(Lang::Kotlin),
         _ => None,
     }
 }

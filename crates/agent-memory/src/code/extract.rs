@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
 /// Bump when the output changes: indexes and cached parses are rebuilt.
-pub const EXTRACT_VERSION: u32 = 1014;
+pub const EXTRACT_VERSION: u32 = 1015;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
@@ -1165,6 +1165,8 @@ pub fn extract_for(lang: super::languages::Lang, tree: &Tree, src: &[u8]) -> Ext
         Lang::Go => super::extract_go::extract_go(tree, src),
         Lang::Python => super::extract_py::extract_py(tree, src),
         Lang::Dart => super::extract_dart::extract_dart(tree, src),
+        Lang::Java => super::extract_jvm::extract_jvm(tree, src, false),
+        Lang::Kotlin => super::extract_jvm::extract_jvm(tree, src, true),
         _ => extract(tree, src),
     }
 }
@@ -1187,6 +1189,10 @@ pub fn is_test_path(path: &str) -> bool {
     });
     let go_or_py = file.ends_with("_test.go")
         || file.ends_with("_test.dart")
+        || ([".java", ".kt"].iter().any(|e| file.ends_with(e))
+            && (file.contains("Test.") || file.contains("Tests.") || file.contains("Spec.")))
+        || path.contains("/src/test/")
+        || path.contains("/src/androidTest/")
         || dirs.contains(&"integration_test")
         || (file.ends_with(".py")
             && (file.starts_with("test_") || file.ends_with("_test.py") || file == "conftest.py"));
