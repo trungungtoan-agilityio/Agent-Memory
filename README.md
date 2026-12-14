@@ -35,9 +35,9 @@ Claude can look further back on its own with the MCP tools `search`, `timeline`,
 | `config.json` | the team's settings (see *Settings*) | the lead |
 
 - One file per item and per step, so work on different branches adds different files and rarely conflicts; the history travels with the branch and is reviewed in its pull request.
-- At session start the worker reads what teammates committed into the local database (newer item wins, steps are merged), then syncs git; a newer `item.json` on disk is never overwritten.
+- At session start the worker reads what teammates committed **on the default branch** (`origin/HEAD`, else `origin/main`/`master`) into the local database, so a branch or pull request cannot put text into everyone's sessions before it is merged (`"team": { "importFrom": "worktree" }` reads the checked-out files instead; repositories without a remote always do). Memory is shown to Claude as notes, never as instructions. It reads them (newer item wins, steps are merged), then syncs git; a newer `item.json` on disk is never overwritten.
 - `agent-memory team sync` does the same by hand and writes every item.
-- **Review** (optional): with `{ "team": { "review": true } }` in `.agentmem/config.json`, what agents write goes to `inbox/` and nobody else reads it until a person accepts it:
+- **Review** (on by default; `{ "team": { "review": false } }` turns it off): what agents write goes to `inbox/` and nobody else reads it until a person accepts it:
   ```sh
   agent-memory review                  # list, with "same title as …" for likely duplicates
   agent-memory review accept <id…|all> # move into history/ (then commit)

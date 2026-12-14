@@ -32,6 +32,8 @@ pub struct TeamFiles {
     pub review: bool,
     /// Longest text kept in a shared field (summary, a detail, a step note).
     pub max_text: usize,
+    /// Read teammates' items from the checked-out files instead of the default branch.
+    pub import_from_worktree: bool,
 }
 
 /// Who asked for a write: a person's command goes straight to `history/`;
@@ -77,7 +79,9 @@ impl TeamFiles {
             .unwrap_or_default();
         TeamFiles {
             root: root.to_path_buf(),
-            review: config["team"]["review"].as_bool().unwrap_or(false),
+            // on unless the team turns it off (#31)
+            review: config["team"]["review"].as_bool().unwrap_or(true),
+            import_from_worktree: config["team"]["importFrom"].as_str() == Some("worktree"),
             max_text: config["team"]["maxText"].as_u64().unwrap_or(4000).max(200) as usize,
             dir,
         }
@@ -274,8 +278,123 @@ impl TeamFiles {
         out
     }
 
-    pub fn import_into(&self, h: &History, repo_id: &str) -> usize {
+    /// The default branch as the remote knows it (origin/HEAD, origin/main, origin/master).
+    pub fn default_ref(&self) -> Option<String> {
+        let git =
+            |args: &[&str]| crate::code::git::git(&self.root, args).map(|s| s.trim().to_string());
+        if let Some(h) =
+            git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).filter(|s| !s.is_empty())
+        {
+            return Some(h);
+        }
+        ["refs/remotes/origin/main", "refs/remotes/origin/master"]
+            .iter()
+            .find(|r| git(&["rev-parse", "--verify", "--quiet", r]).is_some())
+            .map(|r| r.to_string())
+    }
+
+    /// Items as they are on `rev` (one `git cat-file --batch` for all files).
+    pub fn read_items_at(&self, rev: &str) -> Vec<ItemRecord> {
+        let Some(list) = crate::code::git::git(
+            &self.root,
+            &[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                rev,
+                "--",
+                &format!("{TEAM_DIR}/history"),
+            ],
+        ) else {
+            return Vec::new();
+        };
+        let paths: Vec<&str> = list.lines().filter(|p| p.ends_with(".json")).collect();
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let input: String = paths.iter().map(|p| format!("{rev}:{p}\n")).collect();
+        let out = std::process::Command::new("git")
+            .args(["cat-file", "--batch"])
+            .current_dir(&self.root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                if let Some(mut i) = c.stdin.take() {
+                    i.write_all(input.as_bytes())?;
+                }
+                c.wait_with_output()
+            });
+        let Ok(out) = out else { return Vec::new() };
+        // "<sha> blob <size>\n<content>\n" per file, in order
+        let data = out.stdout;
+        let mut at = 0;
+        let mut files: Vec<(String, String)> = Vec::new();
+        for p in &paths {
+            let Some(nl) = data[at..].iter().position(|b| *b == b'\n') else {
+                break;
+            };
+            let head = String::from_utf8_lossy(&data[at..at + nl]).to_string();
+            at += nl + 1;
+            let size: usize = head
+                .split_whitespace()
+                .nth(2)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            if head.ends_with("missing") || at + size > data.len() {
+                continue;
+            }
+            files.push((
+                p.to_string(),
+                String::from_utf8_lossy(&data[at..at + size]).into_owned(),
+            ));
+            at += size + 1;
+        }
+        let mut items: Vec<ItemRecord> = Vec::new();
+        for (p, text) in &files {
+            let parts: Vec<&str> = p.split('/').collect(); // .agentmem/history/<uid>/item.json
+            if parts.len() == 4 && parts[3] == "item.json" {
+                if let Ok(mut rec) = serde_json::from_str::<ItemRecord>(text) {
+                    if rec.uid.is_empty() {
+                        rec.uid = parts[2].to_string();
+                    }
+                    items.push(rec);
+                }
+            }
+        }
+        for (p, text) in &files {
+            let parts: Vec<&str> = p.split('/').collect(); // .agentmem/history/<uid>/steps/<id>.json
+            if parts.len() == 5 && parts[3] == "steps" {
+                if let (Some(rec), Ok(step)) = (
+                    items.iter_mut().find(|r| r.uid == parts[2]),
+                    serde_json::from_str::<StepRecord>(text),
+                ) {
+                    rec.steps.push(step);
+                }
+            }
+        }
+        for r in &mut items {
+            r.steps.sort_by(|a, b| a.at.cmp(&b.at));
+        }
+        items
+    }
+
+    /// What teammates shared: the default branch's items (#31), so a branch or a pull
+    /// request cannot slip text into everyone's sessions before it is merged. Repositories
+    /// without a remote (or `team.importFrom: "worktree"`) read the checked-out files.
+    pub fn shared_items(&self) -> Vec<ItemRecord> {
+        if !self.import_from_worktree {
+            if let Some(rev) = self.default_ref() {
+                return self.read_items_at(&rev);
+            }
+        }
         self.read_items()
+    }
+
+    pub fn import_into(&self, h: &History, repo_id: &str) -> usize {
+        self.shared_items()
             .iter()
             .filter(|r| h.import_record(repo_id, r).unwrap_or(false))
             .count()
