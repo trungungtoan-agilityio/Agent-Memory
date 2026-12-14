@@ -187,9 +187,12 @@ pub fn impact_of(index: &CodeIndex, targets: &[SymbolRow], max_depth: usize) -> 
     } else {
         db.prepare(&format!(
             "SELECT r.name, f.path, r.start_line FROM edges e JOIN symbols r ON r.id = e.from_symbol_id JOIN files f ON f.id = r.file_id
-             WHERE e.kind = 'handles' AND e.target_symbol_id IN ({marks})"
+             WHERE e.kind = 'handles' AND e.target_symbol_id IN ({marks})
+             UNION
+             SELECT r.name, f.path, r.start_line FROM symbols r JOIN files f ON f.id = r.file_id
+             WHERE r.kind = 'route' AND r.id IN ({marks})"
         ))
-        .and_then(|mut st| st.query_map(params_from_iter(seen.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+        .and_then(|mut st| st.query_map(params_from_iter(seen.iter().chain(seen.iter())), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
         .unwrap_or_default()
     };
 
