@@ -32,20 +32,102 @@ pub struct Processor {
     pub max_attempts: i64,
     pub context: Option<Arc<dyn HistoryContext>>,
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
+    pub queue: QueueSettings,
+    /// when each session was last served (taking turns)
+    pub served: Mutex<std::collections::HashMap<String, i64>>,
+    pub last_poll: Mutex<i64>,
+}
+
+/// How the queue mixes direct calls and Message Batches.
+#[derive(Debug, Clone)]
+pub struct QueueSettings {
+    pub batch_enabled: bool,
+    /// lots waiting before a batch is sent
+    pub batch_min: usize,
+    /// … or how long the oldest may wait
+    pub batch_wait_ms: i64,
+    /// most lots in one batch
+    pub batch_max: usize,
+    /// a lot waiting this long is sent directly
+    pub escalate_ms: i64,
+    /// how often ended batches are looked for
+    pub poll_ms: i64,
+}
+
+impl Default for QueueSettings {
+    fn default() -> Self {
+        QueueSettings {
+            batch_enabled: true,
+            batch_min: 5,
+            batch_wait_ms: 10 * 60_000,
+            batch_max: 100,
+            escalate_ms: 30 * 60_000,
+            poll_ms: 60_000,
+        }
+    }
+}
+
+/// A session's next lot, ready to send.
+struct Lot {
+    compressor: Arc<dyn Compressor>,
+    max_attempts: i64,
+    events: Vec<crate::memory::store::RawEvent>,
+    prompts: Vec<crate::memory::store::Prompt>,
+    open: Vec<crate::memory::history::Item>,
 }
 
 impl Processor {
-    /// One batch. Returns false when there is nothing to do (or no compressor).
+    /// One step of the queue. Returns false when there is nothing to do now.
+    ///
+    /// Priority (plan v5): sessions still running are compressed at once, by direct
+    /// calls, taking turns so that no session holds the queue; a lot that has waited
+    /// longer than `escalate_ms` too. Lots of ended sessions go into one Message
+    /// Batch (half the price) once `batch_min` lots wait or the oldest has waited
+    /// `batch_wait_ms`. Without batch support everything is direct.
     pub fn step(&self) -> bool {
         let Some(compressor) = &self.compressor else {
             return false;
         };
-        let Some(session_id) = self.store.next_pending_session() else {
+        self.poll_batches(compressor);
+        let waiting = self.store.pending_sessions();
+        if waiting.is_empty() {
             return false;
-        };
-        let Some(session) = self.store.get_session(&session_id) else {
-            return false;
-        };
+        }
+        let now = now_ms();
+        let q = &self.queue;
+        let batching = q.batch_enabled && compressor.batch().is_some();
+        let direct: Vec<&(String, String, i64)> = waiting
+            .iter()
+            .filter(|(_, status, oldest)| {
+                !batching || status == "active" || now - oldest >= q.escalate_ms
+            })
+            .collect();
+        if !direct.is_empty() {
+            // the session served longest ago goes first
+            let pick = {
+                let served = self.served.lock().unwrap();
+                direct
+                    .iter()
+                    .min_by_key(|(s, _, oldest)| (served.get(s).copied().unwrap_or(0), *oldest))
+                    .map(|(s, _, _)| s.clone())
+            };
+            let Some(pick) = pick else { return false };
+            self.served.lock().unwrap().insert(pick.clone(), now);
+            return self.direct(compressor, &pick);
+        }
+        let ready = waiting.len() >= q.batch_min
+            || waiting
+                .iter()
+                .any(|(_, _, oldest)| now - oldest >= q.batch_wait_ms);
+        if ready {
+            self.submit_batch(compressor, &waiting);
+        }
+        false
+    }
+
+    /// The next lot of a session, with the compressor and limits of its repository.
+    fn prepare(&self, compressor: &Arc<dyn Compressor>, session_id: &str) -> Option<Lot> {
+        let session = self.store.get_session(session_id)?;
         let place = self.context.as_ref().and_then(|c| c.place(&session));
         // the repository's settings (team .agentmem/config.json + the person's) choose
         // model, effort, batch size and attempts (#29)
@@ -62,94 +144,43 @@ impl Processor {
             .map(|s| s.max_attempts as i64)
             .unwrap_or(self.max_attempts)
             .max(1);
-        let configured = local
+        let compressor = local
             .as_ref()
-            .and_then(|s| compressor.configured(&s.model, &s.effort));
-        let compressor = configured.as_ref().unwrap_or(compressor);
-        let events = self.store.pending_events(&session_id, batch);
+            .and_then(|s| compressor.configured(&s.model, &s.effort))
+            .unwrap_or_else(|| compressor.clone());
+        let events = self.store.pending_events(session_id, batch);
         if events.is_empty() {
-            return false;
+            return None;
         }
-        let ids: Vec<i64> = events.iter().map(|e| e.id).collect();
         let h = History::new(&self.store.db);
         let open = place
             .as_ref()
             .map(|p| h.open(&p.repo_id, 30))
             .unwrap_or_default();
         // only the requests these events answer: the one in force at the first event, and later ones
-        let all = self.store.prompts_for(&session_id);
+        let all = self.store.prompts_for(session_id);
         let first_at = events.first().map(|e| e.created_at).unwrap_or(0);
         let from = all
             .iter()
             .rposition(|p| p.created_at <= first_at)
             .unwrap_or(0);
         let prompts: Vec<_> = all[from..].iter().rev().take(5).rev().cloned().collect();
-        match compressor.observe(&prompts, &events, &open) {
-            Ok(result) => {
-                let w = Where {
-                    session_id: Some(session_id.clone()),
-                    branch: place.as_ref().and_then(|p| p.branch.clone()),
-                    commit: place.as_ref().and_then(|p| p.commit.clone()),
-                };
-                let write = || -> rusqlite::Result<Vec<i64>> {
-                    let mut saved = Vec::new();
-                    self.store.db.execute_batch("BEGIN IMMEDIATE")?;
-                    let root = place.as_ref().map(|p| p.root.clone());
-                    let feature_of = |files: &[String]| match (&self.context, &root) {
-                        (Some(c), Some(r)) => c.feature_of(r, files),
-                        _ => None,
-                    };
-                    let now = now_ms();
-                    self.store.add_observations(
-                        &session_id,
-                        &session.project,
-                        &result.observations,
-                        now,
-                        w.branch.as_deref(),
-                        w.commit.as_deref(),
-                        &feature_of,
-                    )?;
-                    if let Some(p) = &place {
-                        for item in &result.items {
-                            let mut d = item.clone();
-                            d.feature = feature_of(&item.files);
-                            saved.push(h.create(&p.repo_id, &d, &w, now)?);
-                        }
-                        for u in &result.updates {
-                            let status = Some(u.status.as_str()).filter(|s| !s.is_empty());
-                            if h.update(u.id, status, &u.note, &[], None, &w, now)? {
-                                saved.push(u.id);
-                            }
-                        }
-                    }
-                    self.store.mark_events_done(&ids)?;
-                    self.store.db.execute_batch("COMMIT")?;
-                    Ok(saved)
-                };
-                match write() {
-                    Ok(saved) => {
-                        if let (Some(p), Some(c), false) = (&place, &self.context, saved.is_empty())
-                        {
-                            c.saved(&self.store, p, &saved);
-                        }
-                    }
-                    Err(e) => {
-                        let _ = self.store.db.execute_batch("ROLLBACK");
-                        (self.log)(&format!("session {session_id}: could not store: {e}"));
-                        let _ = self
-                            .store
-                            .mark_events_failed(&ids, &e.to_string(), max_attempts);
-                        return true;
-                    }
-                }
-                (self.log)(&format!(
-                    "session {session_id}: {} events -> {} observations, {} new items, {} updates",
-                    events.len(),
-                    result.observations.len(),
-                    result.items.len(),
-                    result.updates.len()
-                ));
-            }
+        Some(Lot {
+            compressor,
+            max_attempts,
+            events,
+            prompts,
+            open,
+        })
+    }
+
+    fn direct(&self, compressor: &Arc<dyn Compressor>, session_id: &str) -> bool {
+        let Some(lot) = self.prepare(compressor, session_id) else {
+            return false;
+        };
+        let ids: Vec<i64> = lot.events.iter().map(|e| e.id).collect();
+        match lot.compressor.observe(&lot.prompts, &lot.events, &lot.open) {
+            Ok(result) => self.apply(session_id, &ids, result, lot.max_attempts),
             Err(CompressError::Later(m)) => {
                 (self.log)(&format!("compression paused: {m}"));
                 return false;
@@ -158,7 +189,7 @@ impl Processor {
                 let max = if matches!(e, CompressError::Refused(_)) {
                     1
                 } else {
-                    max_attempts
+                    lot.max_attempts
                 };
                 let _ = self.store.mark_events_failed(&ids, &e.to_string(), max);
                 (self.log)(&format!("session {session_id}: compression failed: {e}"));
@@ -168,6 +199,188 @@ impl Processor {
             }
         }
         true
+    }
+
+    /// Store a compressed lot: observations, new items, updates; the events are done.
+    fn apply(
+        &self,
+        session_id: &str,
+        ids: &[i64],
+        result: super::compressor::ObserveResult,
+        max_attempts: i64,
+    ) {
+        let Some(session) = self.store.get_session(session_id) else {
+            return;
+        };
+        let place = self.context.as_ref().and_then(|c| c.place(&session));
+        let h = History::new(&self.store.db);
+        let w = Where {
+            session_id: Some(session_id.to_string()),
+            branch: place.as_ref().and_then(|p| p.branch.clone()),
+            commit: place.as_ref().and_then(|p| p.commit.clone()),
+        };
+        let write = || -> rusqlite::Result<Vec<i64>> {
+            let mut saved = Vec::new();
+            self.store.db.execute_batch("BEGIN IMMEDIATE")?;
+            let root = place.as_ref().map(|p| p.root.clone());
+            let feature_of = |files: &[String]| match (&self.context, &root) {
+                (Some(c), Some(r)) => c.feature_of(r, files),
+                _ => None,
+            };
+            let now = now_ms();
+            self.store.add_observations(
+                session_id,
+                &session.project,
+                &result.observations,
+                now,
+                w.branch.as_deref(),
+                w.commit.as_deref(),
+                &feature_of,
+            )?;
+            if let Some(p) = &place {
+                for item in &result.items {
+                    let mut d = item.clone();
+                    d.feature = feature_of(&item.files);
+                    saved.push(h.create(&p.repo_id, &d, &w, now)?);
+                }
+                for u in &result.updates {
+                    let status = Some(u.status.as_str()).filter(|s| !s.is_empty());
+                    if h.update(u.id, status, &u.note, &[], None, &w, now)? {
+                        saved.push(u.id);
+                    }
+                }
+            }
+            self.store.mark_events_done(ids)?;
+            self.store.db.execute_batch("COMMIT")?;
+            Ok(saved)
+        };
+        match write() {
+            Ok(saved) => {
+                if let (Some(p), Some(c), false) = (&place, &self.context, saved.is_empty()) {
+                    c.saved(&self.store, p, &saved);
+                }
+                (self.log)(&format!(
+                    "session {session_id}: {} events -> {} observations, {} new items, {} updates",
+                    ids.len(),
+                    result.observations.len(),
+                    result.items.len(),
+                    result.updates.len()
+                ));
+            }
+            Err(e) => {
+                let _ = self.store.db.execute_batch("ROLLBACK");
+                (self.log)(&format!("session {session_id}: could not store: {e}"));
+                let _ = self
+                    .store
+                    .mark_events_failed(ids, &e.to_string(), max_attempts);
+            }
+        }
+    }
+
+    /// One Message Batch with a lot of each waiting session (up to `batch_max`).
+    fn submit_batch(&self, compressor: &Arc<dyn Compressor>, waiting: &[(String, String, i64)]) {
+        let Some(batcher) = compressor.batch() else {
+            return;
+        };
+        let mut requests: Vec<(String, serde_json::Value)> = Vec::new();
+        let mut lots: Vec<Vec<i64>> = Vec::new();
+        for (session_id, _, _) in waiting.iter().take(self.queue.batch_max) {
+            let Some(lot) = self.prepare(compressor, session_id) else {
+                continue;
+            };
+            let Some(b) = lot.compressor.batch() else {
+                continue;
+            };
+            match b.observe_request(&lot.prompts, &lot.events, &lot.open) {
+                Ok(params) => {
+                    let ids: Vec<i64> = lot.events.iter().map(|e| e.id).collect();
+                    let (first, last) = (ids[0], ids[ids.len() - 1]);
+                    requests.push((format!("e{first}-{last}"), params));
+                    lots.push(ids);
+                }
+                Err(CompressError::Later(m)) => {
+                    (self.log)(&format!("compression paused: {m}"));
+                    return;
+                }
+                Err(e) => (self.log)(&format!(
+                    "session {session_id}: cannot build a batch request: {e}"
+                )),
+            }
+        }
+        if requests.is_empty() {
+            return;
+        }
+        match batcher.submit(&requests) {
+            Ok(id) => {
+                for ids in &lots {
+                    let _ = self.store.mark_events_batched(ids, &id);
+                }
+                (self.log)(&format!(
+                    "batch {id}: {} lots of ended sessions sent",
+                    requests.len()
+                ));
+            }
+            Err(e) => {
+                (self.log)(&format!("batch could not be sent: {e}"));
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+
+    /// Bring in the results of batches that have ended (at most every `poll_ms`).
+    fn poll_batches(&self, compressor: &Arc<dyn Compressor>) {
+        let Some(batcher) = compressor.batch() else {
+            return;
+        };
+        {
+            let mut last = self.last_poll.lock().unwrap();
+            let now = now_ms();
+            if now - *last < self.queue.poll_ms {
+                return;
+            }
+            *last = now;
+        }
+        for (batch, sent_at) in self.store.open_batches() {
+            match batcher.results(&batch) {
+                Ok(None) => {
+                    // still running; after a day the API expires it: try again
+                    if now_ms() - sent_at > 25 * 3_600_000 {
+                        let _ = self.store.unbatch(&batch, "batch expired");
+                    }
+                }
+                Ok(Some(results)) => {
+                    for (cid, res) in results {
+                        let Some((first, last)) = cid
+                            .strip_prefix('e')
+                            .and_then(|r| r.split_once('-'))
+                            .and_then(|(a, b)| {
+                                Some((a.parse::<i64>().ok()?, b.parse::<i64>().ok()?))
+                            })
+                        else {
+                            continue;
+                        };
+                        let (session, ids) = self.store.events_in_batch(&batch, first, last);
+                        if ids.is_empty() {
+                            continue;
+                        }
+                        match res {
+                            Ok(r) => self.apply(&session, &ids, r, self.max_attempts),
+                            Err(e) => {
+                                let max = if matches!(e, CompressError::Refused(_)) {
+                                    1
+                                } else {
+                                    self.max_attempts
+                                };
+                                let _ = self.store.mark_events_failed(&ids, &e.to_string(), max);
+                            }
+                        }
+                    }
+                    // anything the batch did not answer goes back to the queue
+                    let _ = self.store.unbatch(&batch, "no result in the batch");
+                }
+                Err(e) => (self.log)(&format!("batch {batch}: {e}")),
+            }
+        }
     }
 
     pub fn summarize(&self, session_id: &str) {

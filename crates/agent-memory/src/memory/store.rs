@@ -464,6 +464,55 @@ impl Store {
         .unwrap_or(0)
     }
 
+    /// Sessions with events waiting: (session, its status, when its oldest waiting event came).
+    pub fn pending_sessions(&self) -> Vec<(String, String, i64)> {
+        self.db
+            .prepare(
+                "SELECT r.session_id, COALESCE(s.status, 'ended'), MIN(r.created_at) FROM raw_events r LEFT JOIN sessions s ON s.id = r.session_id
+                 WHERE r.status = 'pending' GROUP BY r.session_id ORDER BY MIN(r.id)",
+            )
+            .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+            .unwrap_or_default()
+    }
+
+    pub fn mark_events_batched(&self, ids: &[i64], batch: &str) -> rusqlite::Result<()> {
+        let now = now_ms();
+        let mut st = self.db.prepare_cached(
+            "UPDATE raw_events SET status = 'batched', batch_id = ?, batched_at = ? WHERE id = ?",
+        )?;
+        for id in ids {
+            st.execute(params![batch, now, id])?;
+        }
+        Ok(())
+    }
+
+    /// Batches still waiting for results: (id, when sent).
+    pub fn open_batches(&self) -> Vec<(String, i64)> {
+        self.db
+            .prepare("SELECT batch_id, MIN(batched_at) FROM raw_events WHERE status = 'batched' AND batch_id IS NOT NULL GROUP BY batch_id")
+            .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0))))?.collect())
+            .unwrap_or_default()
+    }
+
+    /// The events of one batch request (ids first..=last): (session, ids).
+    pub fn events_in_batch(&self, batch: &str, first: i64, last: i64) -> (String, Vec<i64>) {
+        let rows: Vec<(String, i64)> = self
+            .db
+            .prepare("SELECT session_id, id FROM raw_events WHERE batch_id = ? AND status = 'batched' AND id BETWEEN ? AND ? ORDER BY id")
+            .and_then(|mut st| st.query_map(params![batch, first, last], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default();
+        let session = rows.first().map(|r| r.0.clone()).unwrap_or_default();
+        (session, rows.into_iter().map(|r| r.1).collect())
+    }
+
+    /// Events of a batch without a result go back to the queue.
+    pub fn unbatch(&self, batch: &str, why: &str) -> rusqlite::Result<usize> {
+        self.db.execute(
+            "UPDATE raw_events SET status = 'pending', batch_id = NULL, error = ? WHERE batch_id = ? AND status = 'batched'",
+            params![why, batch],
+        )
+    }
+
     pub fn mark_events_done(&self, ids: &[i64]) -> rusqlite::Result<()> {
         let mut st = self
             .db
@@ -482,7 +531,7 @@ impl Store {
         max_attempts: i64,
     ) -> rusqlite::Result<()> {
         let mut st = self.db.prepare_cached(
-            "UPDATE raw_events SET attempts = attempts + 1, error = ?, status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END WHERE id = ?",
+            "UPDATE raw_events SET attempts = attempts + 1, error = ?, batch_id = NULL, status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END WHERE id = ?",
         )?;
         for id in ids {
             st.execute(params![error, max_attempts, id])?;

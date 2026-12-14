@@ -110,6 +110,13 @@ impl Claude {
         user: &[(&str, bool)],
         schema: Value,
     ) -> Result<T, CompressError> {
+        self.check_limit()?;
+        let reply = self.post(&self.request_body(system, user, schema))?;
+        self.finish(&reply)
+    }
+
+    /// Over the day's token limit: wait (#28).
+    pub fn check_limit(&self) -> Result<(), CompressError> {
         if let (Some(f), true) = (&self.usage_file, self.daily_limit > 0) {
             let (i, o, _) = crate::memory::usage::used_today(f);
             if i + o >= self.daily_limit {
@@ -119,6 +126,12 @@ impl Claude {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// The Messages request: cached system prompt, user parts (a part marked
+    /// `true` ends a cached prefix), structured output, fallbacks where the model has them.
+    pub fn request_body(&self, system: &str, user: &[(&str, bool)], schema: Value) -> Value {
         let mut body = json!({
             "model": self.model,
             "max_tokens": 16000,
@@ -136,7 +149,11 @@ impl Claude {
             // on a policy decline the API re-runs the request on a fallback model
             body["fallbacks"] = json!("default");
         }
-        let reply = self.post(&body)?;
+        body
+    }
+
+    /// Read a Messages reply: count its tokens, then refusal, cut-off or the parsed answer.
+    pub fn finish<T: DeserializeOwned>(&self, reply: &Value) -> Result<T, CompressError> {
         if let Some(f) = &self.usage_file {
             let u = &reply["usage"];
             let input = [
@@ -182,35 +199,123 @@ impl Claude {
             .map_err(|e| CompressError::Failed(format!("answer did not match the schema: {e}")))
     }
 
+    /// Message Batches (50% cheaper, results within 24 h): submit requests by id.
+    pub fn create_batch(&self, requests: &[(String, Value)]) -> Result<String, CompressError> {
+        let body = json!({ "requests": requests.iter().map(|(id, params)| json!({ "custom_id": id, "params": params })).collect::<Vec<_>>() });
+        let text = self.send("POST", "/v1/messages/batches", Some(&body))?;
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| CompressError::Failed(format!("bad JSON from the API: {e}")))?;
+        v["id"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| CompressError::Failed("the batch has no id".into()))
+    }
+
+    /// A batch's results once it has ended: (custom id, message or error); None while it runs.
+    #[allow(clippy::type_complexity)]
+    pub fn batch_results(
+        &self,
+        id: &str,
+    ) -> Result<Option<Vec<(String, Result<Value, CompressError>)>>, CompressError> {
+        let text = self.send("GET", &format!("/v1/messages/batches/{id}"), None)?;
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| CompressError::Failed(format!("bad JSON from the API: {e}")))?;
+        if v["processing_status"] != "ended" {
+            return Ok(None);
+        }
+        let url = v["results_url"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("/v1/messages/batches/{id}/results"));
+        let lines = self.send("GET", &url, None)?;
+        let mut out = Vec::new();
+        for l in lines.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(r) = serde_json::from_str::<Value>(l) else {
+                continue;
+            };
+            let cid = r["custom_id"].as_str().unwrap_or("").to_string();
+            let res = match r["result"]["type"].as_str() {
+                Some("succeeded") => Ok(r["result"]["message"].clone()),
+                Some("errored") => Err(CompressError::Failed(format!(
+                    "batch request failed: {}",
+                    r["result"]["error"]["error"]["message"]
+                        .as_str()
+                        .or(r["result"]["error"]["message"].as_str())
+                        .unwrap_or("error")
+                ))),
+                Some(t) => Err(CompressError::Failed(format!("batch request {t}"))),
+                None => Err(CompressError::Failed("batch result without a type".into())),
+            };
+            out.push((cid, res));
+        }
+        Ok(Some(out))
+    }
+
     fn post(&self, body: &Value) -> Result<Value, CompressError> {
+        let text = self.send("POST", "/v1/messages", Some(body))?;
+        serde_json::from_str(&text)
+            .map_err(|e| CompressError::Failed(format!("bad JSON from the API: {e}")))
+    }
+
+    /// One API call with retries (408/409/429/5xx, network). `target` is a path or a full URL.
+    fn send(
+        &self,
+        method: &str,
+        target: &str,
+        body: Option<&Value>,
+    ) -> Result<String, CompressError> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(600)))
             .http_status_as_error(false)
             .build()
             .into();
-        let url = format!("{}/v1/messages", self.base);
+        let url = if target.starts_with("http") {
+            target.to_string()
+        } else {
+            format!("{}{target}", self.base)
+        };
+        let text_of = |v: &Value| v.to_string();
+        let uses_fallbacks = body
+            .is_some_and(|b| b.get("fallbacks").is_some() || text_of(b).contains("\"fallbacks\""));
         let mut attempt = 0;
         loop {
-            let mut req = agent
-                .post(&url)
-                .header("content-type", "application/json")
-                .header("anthropic-version", API_VERSION);
-            let mut betas: Vec<&str> = if body.get("fallbacks").is_some() {
+            let mut betas: Vec<&str> = if uses_fallbacks {
                 vec![FALLBACK_BETA]
             } else {
                 Vec::new()
             };
-            req = match &self.auth {
-                Auth::ApiKey(k) => req.header("x-api-key", k),
-                Auth::Bearer(t) => {
-                    betas.push("oauth-2025-04-20");
-                    req.header("authorization", &format!("Bearer {t}"))
+            let auth_header = |betas: &mut Vec<&str>| -> (&'static str, String) {
+                match &self.auth {
+                    Auth::ApiKey(k) => ("x-api-key", k.clone()),
+                    Auth::Bearer(t) => {
+                        betas.push("oauth-2025-04-20");
+                        ("authorization", format!("Bearer {t}"))
+                    }
                 }
             };
-            if !betas.is_empty() {
-                req = req.header("anthropic-beta", &betas.join(","));
-            }
-            let result = req.send(body.to_string());
+            let (hk, hv) = auth_header(&mut betas);
+            let beta = betas.join(",");
+            let result = if method == "GET" {
+                let mut req = agent
+                    .get(&url)
+                    .header("anthropic-version", API_VERSION)
+                    .header(hk, &hv);
+                if !beta.is_empty() {
+                    req = req.header("anthropic-beta", &beta);
+                }
+                req.call()
+            } else {
+                let mut req = agent
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .header("anthropic-version", API_VERSION)
+                    .header(hk, &hv);
+                if !beta.is_empty() {
+                    req = req.header("anthropic-beta", &beta);
+                }
+                req.send(body.map(text_of).unwrap_or_default())
+            };
+
             let (status, retry_after, text) = match result {
                 Ok(mut res) => {
                     let status = res.status().as_u16();
@@ -225,8 +330,7 @@ impl Claude {
                 Err(e) => (0, None, e.to_string()), // network error
             };
             if status == 200 {
-                return serde_json::from_str(&text)
-                    .map_err(|e| CompressError::Failed(format!("bad JSON from the API: {e}")));
+                return Ok(text);
             }
             let retryable =
                 status == 0 || status == 408 || status == 409 || status == 429 || status >= 500;
@@ -399,7 +503,88 @@ fn non_empty_details(v: &Value) -> Value {
     }
 }
 
+impl ClaudeCompressor {
+    fn observe_parts(prompts: &[Prompt], events: &[RawEvent], open: &[Item]) -> (String, String) {
+        render_observe_parts(prompts, events, open)
+    }
+}
+
+/// Trim and clean a compression answer; `known`: the ids updates may name.
+fn clean_observe(mut r: ObserveResult, known: Option<&[i64]>) -> ObserveResult {
+    r.observations = r
+        .observations
+        .into_iter()
+        .map(|o: ObservationDraft| ObservationDraft {
+            title: o.title.chars().take(120).collect(),
+            facts: o.facts.into_iter().take(8).collect(),
+            concepts: o
+                .concepts
+                .into_iter()
+                .map(|c| c.to_lowercase())
+                .take(8)
+                .collect(),
+            files: o.files.into_iter().take(20).collect(),
+            ..o
+        })
+        .collect();
+    r.items = r
+        .items
+        .into_iter()
+        .filter(|i| !i.title.trim().is_empty())
+        .map(|mut i| {
+            i.details = non_empty_details(&i.details);
+            i
+        })
+        .collect();
+    if let Some(k) = known {
+        r.updates.retain(|u| k.contains(&u.id));
+    }
+    r
+}
+
+impl crate::worker::compressor::BatchCompressor for ClaudeCompressor {
+    fn observe_request(
+        &self,
+        prompts: &[Prompt],
+        events: &[RawEvent],
+        open: &[Item],
+    ) -> Result<Value, CompressError> {
+        self.0.check_limit()?;
+        let (stable, rest) = Self::observe_parts(prompts, events, open);
+        Ok(self.0.request_body(
+            OBSERVE_SYSTEM,
+            &[(&stable, true), (&rest, false)],
+            observe_schema(),
+        ))
+    }
+
+    fn submit(&self, requests: &[(String, Value)]) -> Result<String, CompressError> {
+        self.0.create_batch(requests)
+    }
+
+    fn results(
+        &self,
+        batch: &str,
+    ) -> Result<Option<Vec<(String, Result<ObserveResult, CompressError>)>>, CompressError> {
+        Ok(self.0.batch_results(batch)?.map(|list| {
+            list.into_iter()
+                .map(|(id, r)| {
+                    (
+                        id,
+                        r.and_then(|m| self.0.finish::<ObserveResult>(&m))
+                            .map(|o| clean_observe(o, None)),
+                    )
+                })
+                .collect()
+        }))
+    }
+}
+
 impl Compressor for ClaudeCompressor {
+    fn batch(&self) -> Option<&dyn crate::worker::compressor::BatchCompressor> {
+        Some(self)
+    }
+
     fn configured(&self, model: &str, effort: &str) -> Option<std::sync::Arc<dyn Compressor>> {
         if model == self.0.model && effort == self.0.effort {
             return None;
@@ -419,40 +604,14 @@ impl Compressor for ClaudeCompressor {
         if events.is_empty() {
             return Ok(ObserveResult::default());
         }
-        let (stable, rest) = render_observe_parts(prompts, events, open);
-        let mut r: ObserveResult = self.0.structured_parts(
+        let (stable, rest) = Self::observe_parts(prompts, events, open);
+        let r: ObserveResult = self.0.structured_parts(
             OBSERVE_SYSTEM,
             &[(&stable, true), (&rest, false)],
             observe_schema(),
         )?;
         let known: Vec<i64> = open.iter().map(|i| i.id).collect();
-        r.observations = r
-            .observations
-            .into_iter()
-            .map(|o: ObservationDraft| ObservationDraft {
-                title: o.title.chars().take(120).collect(),
-                facts: o.facts.into_iter().take(8).collect(),
-                concepts: o
-                    .concepts
-                    .into_iter()
-                    .map(|c| c.to_lowercase())
-                    .take(8)
-                    .collect(),
-                files: o.files.into_iter().take(20).collect(),
-                ..o
-            })
-            .collect();
-        r.items = r
-            .items
-            .into_iter()
-            .filter(|i| !i.title.trim().is_empty())
-            .map(|mut i| {
-                i.details = non_empty_details(&i.details);
-                i
-            })
-            .collect();
-        r.updates.retain(|u| known.contains(&u.id));
-        Ok(r)
+        Ok(clean_observe(r, Some(&known)))
     }
 
     fn summarize(

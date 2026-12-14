@@ -156,6 +156,12 @@ pub fn run(compressor: Option<Arc<dyn Compressor>>) -> Result<(), String> {
         max_attempts: settings.max_attempts as i64,
         context: Some(ctx),
         log: logf.clone(),
+        queue: crate::worker::processor::QueueSettings {
+            batch_enabled: settings.batch_api,
+            ..Default::default()
+        },
+        served: Default::default(),
+        last_poll: Default::default(),
     };
     if compressor.is_none() {
         log("no compressor configured: events are queued, not compressed");
