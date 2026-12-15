@@ -5,7 +5,7 @@ use super::cache::ParseCache;
 use super::extract::{extract_for, is_test_path, Extraction, EXTRACT_VERSION};
 use super::git::git;
 use super::languages::{language_for, Lang};
-use super::store::{CodeIndex, FileInfo};
+use super::store::{CodeIndex, FileInfo, ResolveScope};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -420,6 +420,9 @@ pub fn index_repo(
         }
     }
 
+    let mut scope_names: HashSet<String> = HashSet::new();
+    let mut scope_edges: HashSet<i64> = HashSet::new();
+    let mut any_new = false;
     // write in batches (short write transactions: other processes may read)
     ready.sort_by_key(|(i, _)| *i);
     for chunk in ready.chunks(500) {
@@ -438,6 +441,14 @@ pub fn index_repo(
                 lines,
                 is_test: is_test_path(&c.path),
             };
+            // names the file defined before and defines now: edges naming them are re-resolved
+            if known.contains_key(&c.path) {
+                scope_names.extend(index.symbol_names_of(&c.path));
+                scope_edges.extend(index.edges_into(&c.path));
+                scope_names.extend(x.symbols.iter().map(|s| s.name.clone()));
+            } else {
+                any_new = true;
+            }
             if let Err(e) = index.put_file(&info, x, now) {
                 let _ = index.db.execute_batch("ROLLBACK");
                 return Err(e.to_string());
@@ -465,8 +476,18 @@ pub fn index_repo(
     }
     let parsed = ready.len();
     let (resolved, edges) = if parsed > 0 || removed > 0 {
+        // a file added or removed can change how imports elsewhere resolve: all of it;
+        // only changed files: what they touch (plan v5)
+        let scope = (!any_new && removed == 0 && same_extractor).then(|| ResolveScope {
+            files: ready
+                .iter()
+                .filter_map(|(i, _)| index.get_file(&changed[*i].path).map(|f| f.id))
+                .collect(),
+            names: scope_names.clone(),
+            edges: scope_edges.clone(),
+        });
         index
-            .resolve(&read_path_aliases(root))
+            .resolve_in(&read_path_aliases(root), scope.as_ref())
             .map_err(|e| e.to_string())?
     } else {
         (0, 0)
