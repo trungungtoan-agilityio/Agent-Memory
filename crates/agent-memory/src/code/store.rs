@@ -455,6 +455,25 @@ impl CodeIndex {
                 go_dirs.entry(dirname(p).to_string()).or_default().push(*id);
             }
         }
+        // Java/Kotlin: files and package folders by path suffix (jvm:com/acme/money/Money)
+        let mut jvm_files: HashMap<String, Vec<(usize, i64)>> = HashMap::new();
+        let mut jvm_dirs: HashMap<String, Vec<i64>> = HashMap::new();
+        for (id, p) in &files {
+            if let Some(stem) = p.strip_suffix(".java").or_else(|| p.strip_suffix(".kt")) {
+                let segs: Vec<&str> = stem.split('/').collect();
+                for k in 0..segs.len() {
+                    jvm_files
+                        .entry(segs[k..].join("/"))
+                        .or_default()
+                        .push((segs.len(), *id));
+                }
+                let d = dirname(p);
+                let dsegs: Vec<&str> = d.split('/').filter(|x| !x.is_empty()).collect();
+                for k in 0..dsegs.len() {
+                    jvm_dirs.entry(dsegs[k..].join("/")).or_default().push(*id);
+                }
+            }
+        }
         let mut go_suffix: HashMap<String, Vec<(usize, String)>> = HashMap::new();
         for dir in go_dirs.keys() {
             let segs: Vec<&str> = dir.split('/').filter(|x| !x.is_empty()).collect();
@@ -495,6 +514,38 @@ impl CodeIndex {
                         }
                     }
                     return Vec::new();
+                }
+                if let Some(spec) = spec.strip_prefix("jvm:") {
+                    // a package (.*), or a class file; a Kotlin class may live in a file named otherwise: its package folder
+                    if let Some(pkg) = spec.strip_suffix("/*") {
+                        return jvm_dirs.get(pkg).cloned().unwrap_or_default();
+                    }
+                    // the class file, or the file of the class a member or nested class belongs to
+                    let mut s = spec;
+                    for _ in 0..3 {
+                        if let Some(&(_, id)) = jvm_files.get(s).and_then(|v| v.iter().min()) {
+                            return vec![id];
+                        }
+                        match s.rsplit_once('/') {
+                            Some((up, last))
+                                if last.chars().next().is_some_and(|c| c.is_ascii_uppercase()) =>
+                            {
+                                s = up
+                            }
+                            _ => break,
+                        }
+                    }
+                    // the package: the segments before the first class name, or all but a
+                    // top-level function's name (`…/feature/navigateToFoo`)
+                    let segs: Vec<&str> = spec.split('/').collect();
+                    let cut = segs
+                        .iter()
+                        .position(|s| s.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+                        .unwrap_or(segs.len().saturating_sub(1));
+                    return jvm_dirs
+                        .get(&segs[..cut].join("/"))
+                        .cloned()
+                        .unwrap_or_default();
                 }
                 if from.ends_with(".dart") {
                     // package:shop/services/x.dart → <package>/lib/services/x.dart
