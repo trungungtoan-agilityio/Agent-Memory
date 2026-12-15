@@ -101,6 +101,11 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                         format!("limit {}", s.daily_token_limit)
                     };
                     println!("compression: on ({}, effort {}); today {r} requests, {} tokens in, {o} out ({limit})", s.model, s.effort, i);
+                    let (cr, cw) =
+                        crate::memory::usage::cache_today(&crate::memory::usage::usage_path(&home));
+                    if let Some(pct) = (cr * 100).checked_div(i) {
+                        println!("prompt cache: {cr} input tokens read from cache ({pct}%), {cw} written");
+                    }
                 } else {
                     println!("compression: OFF — the worker has no ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, so tool calls are not stored.\n  A Claude subscription alone does not give API access: create an API key (console.anthropic.com), export ANTHROPIC_API_KEY, then: agent-memory stop && agent-memory start");
                 }

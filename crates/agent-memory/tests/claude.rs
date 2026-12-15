@@ -44,6 +44,19 @@ fn fake_api(script: Vec<(u16, Value)>) -> (String, Seen) {
     (format!("http://127.0.0.1:{port}"), seen)
 }
 
+/// The text of a string or of a list of text blocks.
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        _ => String::new(),
+    }
+}
+
 fn reply(v: Value) -> (u16, Value) {
     (
         200,
@@ -104,13 +117,8 @@ fn compressor_sends_a_structured_request_and_cleans_the_answer() {
         body["output_config"]["format"]["schema"]["additionalProperties"],
         false
     );
-    assert!(body["messages"][0]["content"]
-        .as_str()
-        .unwrap()
-        .contains("<tool_call id=\"7\" tool=\"Edit\">"));
-    assert!(body["system"]
-        .as_str()
-        .unwrap()
+    assert!(text_of(&body["messages"][0]["content"]).contains("<tool_call id=\"7\" tool=\"Edit\">"));
+    assert!(text_of(&body["system"])
         .starts_with("You keep the long-term memory of a coding assistant."));
 }
 
@@ -166,14 +174,8 @@ fn labeler_drops_unknown_keys_and_empty_terms() {
     );
     assert_eq!(glossary.len(), 1);
     let body = seen.lock().unwrap()[0].1.clone();
-    assert!(body["system"]
-        .as_str()
-        .unwrap()
-        .contains("in Vietnamese and in product terms"));
-    assert!(body["messages"][0]["content"]
-        .as_str()
-        .unwrap()
-        .starts_with("<feature key=\"receipt\">"));
+    assert!(text_of(&body["system"]).contains("in Vietnamese and in product terms"));
+    assert!(text_of(&body["messages"][0]["content"]).starts_with("<feature key=\"receipt\">"));
 }
 
 #[test]
@@ -222,10 +224,10 @@ fn worker_processor_stores_what_claude_answers() {
         p.store.recent_summaries(Some("shop"), 5)[0].learned,
         "round late"
     );
-    assert!(seen.lock().unwrap()[0].1["messages"][0]["content"]
-        .as_str()
-        .unwrap()
-        .contains("<request n=\"1\">\nfix totals\n</request>"));
+    assert!(
+        text_of(&seen.lock().unwrap()[0].1["messages"][0]["content"])
+            .contains("<request n=\"1\">\nfix totals\n</request>")
+    );
 }
 
 #[test]
@@ -335,9 +337,7 @@ fn the_repository_settings_choose_model_and_batch_size() {
         (Some("claude-sonnet-5-5"), Some("medium"))
     );
     assert_eq!(body["fallbacks"], "default", "Sonnet 5.5 has fallbacks");
-    let calls = body["messages"][0]["content"]
-        .as_str()
-        .unwrap()
+    let calls = text_of(&body["messages"][0]["content"])
         .matches("<tool_call ")
         .count();
     assert_eq!(calls, 2, "the team's batch size");
@@ -365,4 +365,58 @@ fn without_credentials_nothing_raw_is_kept() {
         .ok()
         .unwrap();
     assert!(ctx["context"].as_str().unwrap().contains(NO_COMPRESSION));
+}
+
+#[test]
+fn system_prompt_and_open_items_are_cached() {
+    use agent_memory::memory::history::Item;
+    let empty = json!({ "observations": [], "items": [], "updates": [] });
+    let mut ok = reply(empty);
+    ok.1["usage"] = json!({ "input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 0 });
+    let (base, seen) = fake_api(vec![ok]);
+    let usage = std::env::temp_dir().join(format!("am-usage-cache-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&usage);
+    let mut claude = Claude::with_key(&base, "k", "claude-haiku-5-5", "low");
+    claude.usage_file = Some(usage.clone());
+    let open = vec![Item {
+        id: 3,
+        uid: "u".into(),
+        repo_id: "r".into(),
+        kind: "feature".into(),
+        title: "Receipt PDF".into(),
+        status: "in_progress".into(),
+        feature: None,
+        summary: String::new(),
+        details: json!({}),
+        files: vec![],
+        branch: None,
+        commits: vec![],
+        created_at: 0,
+        updated_at: 0,
+        version: 1,
+        pinned: false,
+        used_at: None,
+        deleted_at: None,
+    }];
+    ClaudeCompressor(claude)
+        .observe(&[], &[event()], &open)
+        .unwrap();
+    let body = seen.lock().unwrap()[0].1.clone();
+    assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+    let blocks = body["messages"][0]["content"].as_array().unwrap();
+    assert!(blocks[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("<open_items>"));
+    assert_eq!(
+        blocks[0]["cache_control"]["type"], "ephemeral",
+        "open items end the cached prefix"
+    );
+    assert!(blocks[1].get("cache_control").is_none());
+    assert!(blocks[1]["text"]
+        .as_str()
+        .unwrap()
+        .contains("<tool_call id=\"7\""));
+    assert_eq!(agent_memory::memory::usage::cache_today(&usage), (900, 0));
+    assert_eq!(agent_memory::memory::usage::used_today(&usage).0, 1000);
 }
