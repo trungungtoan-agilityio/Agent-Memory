@@ -142,6 +142,60 @@ pub struct McpServer {
     pub call_code: CodeCaller,
 }
 
+/// A merged tool call → the handler it stands for, with its arguments.
+fn route(name: &str, a: &Value) -> Option<(&'static str, Value)> {
+    let action = a
+        .get("action")
+        .or_else(|| a.get("mode"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let mut args = a.clone();
+    let set = |args: &mut Value, k: &str, v: Value| {
+        if let Some(o) = args.as_object_mut() {
+            o.insert(k.into(), v);
+        }
+    };
+    let old = match (name, action) {
+        ("memory", "" | "search") => "search",
+        ("memory", "timeline") => "timeline",
+        ("memory", "get") => "get_observations",
+        ("memory", "recent") => "recent_sessions",
+        ("history", "record") => "record",
+        ("history", _) => "history",
+        ("manage", "pin") => "pin",
+        ("manage", "unpin") => {
+            set(&mut args, "unpin", Value::Bool(true));
+            "pin"
+        }
+        ("manage", "forget") => "forget",
+        ("manage", "restore") => {
+            set(&mut args, "restore", Value::Bool(true));
+            "forget"
+        }
+        ("find", "" | "code") => "where_is",
+        ("find", "feature") => "find_feature",
+        ("find", "map") => "feature_map",
+        ("find", "similar") => {
+            if args.get("name").is_none() {
+                let q = args.get("query").cloned().unwrap_or(Value::Null);
+                set(&mut args, "name", q);
+            }
+            "similar_code"
+        }
+        ("info", _) => "symbol_info",
+        ("work", "" | "who") => "who_is_working",
+        ("work", "claim") => "claim",
+        ("work", "release") => {
+            set(&mut args, "release", Value::Bool(true));
+            "claim"
+        }
+        ("memory" | "manage" | "find" | "work", _) => return None,
+        _ => return None,
+    };
+    // a handler of the same name (history): no routing, or it would call itself
+    (old != name).then_some((old, args))
+}
+
 fn s<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
     a.get(k).and_then(|v| v.as_str())
 }
@@ -159,7 +213,7 @@ impl McpServer {
         let mut tools: Value = serde_json::from_str(TOOLS).expect("tools json");
         let project = self.default_project();
         for t in tools.as_array_mut().into_iter().flatten() {
-            if t["name"] == "search" {
+            if t["name"] == "memory" {
                 if let Some(d) = t.pointer_mut("/inputSchema/properties/project/description") {
                     *d = Value::String(format!(
                         "Project name; defaults to \"{project}\". Use \"*\" for all projects."
@@ -180,6 +234,18 @@ impl McpServer {
 
     /// Run one tool; Err is shown to Claude as a tool error.
     pub fn call(&self, name: &str, a: &Value) -> Result<String, String> {
+        // the 8 tools listed (plan v5) map onto the handlers below; the old names still work
+        if let Some((old, args)) = route(name, a) {
+            return self.call(old, &args);
+        }
+        if matches!(name, "memory" | "manage" | "find" | "work") {
+            let action = a
+                .get("action")
+                .or_else(|| a.get("mode"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            return Err(format!("{name}: unknown action \"{action}\""));
+        }
         let now = now_ms();
         Ok(match name {
             "search" => {

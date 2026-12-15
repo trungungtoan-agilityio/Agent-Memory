@@ -19,7 +19,22 @@ Claude Code ──hooks──▶ worker (127.0.0.1) ──▶ SQLite + FTS5 ◀�
 | **Stop** | Claude's new messages are read from the transcript; the queue is compressed. |
 | **SessionEnd** | Remaining calls are processed and a session summary is written. |
 
-Claude can look further back on its own with the MCP tools `search`, `timeline`, `get_observations` and `recent_sessions`. What a new session gets is an **index** (one line per pinned thing, open bug or feature, recent session and observation); `pin` keeps something in it, `forget` hides what is wrong (restorable for 30 days).
+Claude can look further back on its own with the MCP tool `memory` (search, timeline, get, recent). What a new session gets is an **index** (one line per pinned thing, open bug or feature, recent session and observation); `pin` keeps something in it, `forget` hides what is wrong (restorable for 30 days).
+
+## MCP tools
+
+Eight tools (plan v5: 17 merged into 8, so their descriptions take about a third less of every session's context; the old names still work):
+
+| Tool | What | Was |
+|---|---|---|
+| `memory` | `action`: search (default), timeline, get, recent | search, timeline, get_observations, recent_sessions |
+| `history` | features, decisions, bugs; `action: record` notes one | history, record |
+| `manage` | `action`: pin, unpin, forget, restore | pin, forget |
+| `find` | `mode`: code (default), feature, similar, map; `workspace` | where_is, find_feature, similar_code, feature_map |
+| `info` | a symbol: definition, members, uses, used by | symbol_info |
+| `impact` | what a change (or a whole branch with `diff`) can break, tests to run | impact |
+| `work` | `action`: who (default), claim, release | who_is_working, claim |
+| `glossary` | words people use → words in the code | glossary |
 
 ## Team: shared memory in the repository (`.agentmem/`)
 
