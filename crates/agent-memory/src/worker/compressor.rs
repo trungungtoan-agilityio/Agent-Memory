@@ -43,6 +43,25 @@ impl std::fmt::Display for CompressError {
     }
 }
 
+/// Compression through Message Batches: build requests, send them together, read results.
+pub trait BatchCompressor: Send + Sync {
+    /// The Messages request for one lot (what `observe` would send).
+    fn observe_request(
+        &self,
+        prompts: &[Prompt],
+        events: &[RawEvent],
+        open: &[Item],
+    ) -> Result<serde_json::Value, CompressError>;
+    /// Send requests (custom id, params); returns the batch id.
+    fn submit(&self, requests: &[(String, serde_json::Value)]) -> Result<String, CompressError>;
+    /// Results by custom id once the batch has ended; None while it runs.
+    #[allow(clippy::type_complexity)]
+    fn results(
+        &self,
+        batch: &str,
+    ) -> Result<Option<Vec<(String, Result<ObserveResult, CompressError>)>>, CompressError>;
+}
+
 pub trait Compressor: Send + Sync {
     fn observe(
         &self,
@@ -55,6 +74,10 @@ pub trait Compressor: Send + Sync {
         prompts: &[Prompt],
         observations: &[Observation],
     ) -> Result<Option<SummaryDraft>, CompressError>;
+    /// Message Batches support, if this compressor has it (plan v5).
+    fn batch(&self) -> Option<&dyn BatchCompressor> {
+        None
+    }
     /// The same compressor with a repository's model and effort (#29); None: use this one.
     fn configured(&self, _model: &str, _effort: &str) -> Option<std::sync::Arc<dyn Compressor>> {
         None

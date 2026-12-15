@@ -19,6 +19,8 @@ pub struct Settings {
     pub daily_token_limit: u64,
     /// Days raw tool input/output and prompts are kept once compressed (#30); 0 = delete at once.
     pub raw_retention_days: i64,
+    /// Lots of ended sessions go through Message Batches (half the price; plan v5).
+    pub batch_api: bool,
     /// Extra globs whose content is never stored or sent (added to the built-in list).
     pub never_send: Vec<String>,
     pub guard: GuardSettings,
@@ -112,6 +114,7 @@ impl Default for Settings {
             max_attempts: 3,
             daily_token_limit: 2_000_000,
             raw_retention_days: 7,
+            batch_api: true,
             never_send: Vec::new(),
             guard: GuardSettings::default(),
             code_map: CodeMapSettings::default(),

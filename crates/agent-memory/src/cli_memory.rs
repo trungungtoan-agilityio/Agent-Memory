@@ -103,6 +103,13 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
                     println!("compression: on ({}, effort {}); today {r} requests, {} tokens in, {o} out ({limit})", s.model, s.effort, i);
                     let (cr, cw) =
                         crate::memory::usage::cache_today(&crate::memory::usage::usage_path(&home));
+                    if let Ok(store) = open_store() {
+                        let batched: usize = store.open_batches().len();
+                        println!(
+                            "queue: {} events waiting, {batched} batches running",
+                            store.count_pending(None)
+                        );
+                    }
                     if let Some(pct) = (cr * 100).checked_div(i) {
                         println!("prompt cache: {cr} input tokens read from cache ({pct}%), {cw} written");
                     }

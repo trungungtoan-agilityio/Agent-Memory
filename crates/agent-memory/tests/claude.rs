@@ -212,6 +212,9 @@ fn worker_processor_stores_what_claude_answers() {
         max_attempts: 3,
         context: None,
         log: Arc::new(|_| {}),
+        queue: Default::default(),
+        served: Default::default(),
+        last_poll: Default::default(),
     };
     assert!(p.step());
     p.summarize("s");
@@ -326,6 +329,9 @@ fn the_repository_settings_choose_model_and_batch_size() {
         max_attempts: 3,
         context: Some(Arc::new(Repo(dir.clone()))),
         log: Arc::new(|_| {}),
+        queue: Default::default(),
+        served: Default::default(),
+        last_poll: Default::default(),
     };
     assert!(p.step());
     let (_, body) = seen.lock().unwrap()[0].clone();
@@ -419,4 +425,129 @@ fn system_prompt_and_open_items_are_cached() {
         .contains("<tool_call id=\"7\""));
     assert_eq!(agent_memory::memory::usage::cache_today(&usage), (900, 0));
     assert_eq!(agent_memory::memory::usage::used_today(&usage).0, 1000);
+}
+
+/// A fake API with Message Batches: direct calls answer at once; a batch ends on its second poll.
+fn fake_batches(fail_one: bool) -> (String, Arc<Mutex<Vec<String>>>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (seen, b2) = (log.clone(), base.clone());
+    std::thread::spawn(move || {
+        let ok = |n: usize| json!({ "stop_reason": "end_turn", "content": [{ "type": "text", "text": json!({ "observations": [{ "type": "change", "title": format!("Done {n}"), "narrative": "N", "facts": [], "concepts": [], "files": [] }], "items": [], "updates": [] }).to_string() }] });
+        let mut ids: Vec<String> = Vec::new();
+        let mut polls = 0;
+        for mut req in server.incoming_requests() {
+            let mut body = String::new();
+            req.as_reader().read_to_string(&mut body).unwrap();
+            let (m, url) = (req.method().to_string(), req.url().to_string());
+            seen.lock().unwrap().push(format!("{m} {url}"));
+            let reply = if url == "/v1/messages" {
+                ok(0).to_string()
+            } else if m == "POST" && url == "/v1/messages/batches" {
+                let v: Value = serde_json::from_str(&body).unwrap();
+                ids = v["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["custom_id"].as_str().unwrap().to_string())
+                    .collect();
+                json!({ "id": "msgbatch_1", "processing_status": "in_progress" }).to_string()
+            } else if url == "/v1/messages/batches/msgbatch_1" {
+                polls += 1;
+                let status = if polls >= 2 { "ended" } else { "in_progress" };
+                json!({ "id": "msgbatch_1", "processing_status": status, "results_url": format!("{b2}/results/msgbatch_1") }).to_string()
+            } else if url == "/results/msgbatch_1" {
+                ids.iter().enumerate().map(|(n, id)| {
+                    if fail_one && n == 1 {
+                        json!({ "custom_id": id, "result": { "type": "errored", "error": { "type": "error", "error": { "type": "overloaded_error", "message": "overloaded" } } } }).to_string()
+                    } else {
+                        json!({ "custom_id": id, "result": { "type": "succeeded", "message": ok(n + 1) } }).to_string()
+                    }
+                }).collect::<Vec<_>>().join("\n")
+            } else {
+                "{}".into()
+            };
+            let _ = req.respond(tiny_http::Response::from_string(reply));
+        }
+    });
+    (base, log)
+}
+
+#[test]
+fn running_sessions_go_direct_ended_ones_go_in_a_batch() {
+    use agent_memory::memory::store::Store;
+    use agent_memory::worker::ingest::Ingest;
+    use agent_memory::worker::processor::{Processor, ProcessorHandle, QueueSettings};
+    let dir = std::env::temp_dir().join(format!("am-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("m.db");
+    let ing = Ingest::new(
+        Store::open(&db).unwrap(),
+        agent_memory::config::Settings::default(),
+        None,
+        ProcessorHandle::detached(),
+    );
+    for s in ["live", "done1", "done2", "done3"] {
+        ing.tool(&json!({ "session_id": s, "cwd": "/tmp/x", "tool_name": "Edit", "tool_input": {}, "tool_response": "ok" })).ok().unwrap();
+        if s != "live" {
+            ing.session_end(&json!({ "session_id": s, "cwd": "/tmp/x" }))
+                .ok()
+                .unwrap();
+        }
+    }
+    let (base, seen) = fake_batches(true);
+    let p = Processor {
+        store: Store::open(&db).unwrap(),
+        compressor: Some(Arc::new(ClaudeCompressor(Claude::with_key(
+            &base,
+            "k",
+            "claude-haiku-5-5",
+            "low",
+        )))),
+        batch_size: 10,
+        max_attempts: 3,
+        context: None,
+        log: Arc::new(|_| {}),
+        queue: QueueSettings {
+            batch_min: 2,
+            poll_ms: 0,
+            ..Default::default()
+        },
+        served: Default::default(),
+        last_poll: Default::default(),
+    };
+    // the running session is compressed at once, directly
+    assert!(p.step());
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|s| *s == "POST /v1/messages")
+            .count(),
+        1
+    );
+    // the ended sessions wait for one batch
+    assert!(!p.step());
+    assert!(seen
+        .lock()
+        .unwrap()
+        .contains(&"POST /v1/messages/batches".to_string()));
+    assert_eq!(p.store.count_pending(None), 0, "batched, not pending");
+    // first poll: still running; second: ended, results stored
+    assert!(!p.step());
+    assert_eq!(p.store.recent_observations(None, 10).len(), 1);
+    assert!(!p.step());
+    let titles: Vec<String> = p
+        .store
+        .recent_observations(None, 10)
+        .into_iter()
+        .map(|o| o.title)
+        .collect();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    // the errored request goes back to the queue (attempt counted) instead of being lost
+    assert_eq!(p.store.count_pending(None), 1);
+    assert!(p.store.open_batches().is_empty());
 }

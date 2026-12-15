@@ -186,4 +186,10 @@ pub const MIGRATIONS: &[&str] = &[
   ALTER TABLE items ADD COLUMN deleted_at INTEGER;
   ALTER TABLE items ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
   "#,
+    // plan v5: events sent in a Message Batch wait as 'batched' with its id
+    r#"
+  ALTER TABLE raw_events ADD COLUMN batch_id TEXT;
+  ALTER TABLE raw_events ADD COLUMN batched_at INTEGER;
+  CREATE INDEX IF NOT EXISTS idx_raw_events_batch ON raw_events(batch_id);
+  "#,
 ];

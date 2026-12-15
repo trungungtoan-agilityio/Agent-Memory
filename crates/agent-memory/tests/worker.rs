@@ -143,6 +143,9 @@ fn processor(
         max_attempts: attempts,
         context: ctx,
         log: Arc::new(|_| {}),
+        queue: Default::default(),
+        served: Default::default(),
+        last_poll: Default::default(),
     }
 }
 
