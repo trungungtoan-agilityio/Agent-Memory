@@ -474,6 +474,19 @@ impl CodeIndex {
                 }
             }
         }
+        // PHP (PSR-4: App\Models\Receipt → app/Models/Receipt.php) and Ruby: lower-case path suffixes
+        let mut lc_suffix: HashMap<String, Vec<(usize, i64)>> = HashMap::new();
+        for (id, p) in &files {
+            if p.ends_with(".php") || p.ends_with(".rb") {
+                let segs: Vec<&str> = p.split('/').collect();
+                for k in 0..segs.len() {
+                    lc_suffix
+                        .entry(segs[k..].join("/").to_lowercase())
+                        .or_default()
+                        .push((segs.len(), *id));
+                }
+            }
+        }
         let mut go_suffix: HashMap<String, Vec<(usize, String)>> = HashMap::new();
         for dir in go_dirs.keys() {
             let segs: Vec<&str> = dir.split('/').filter(|x| !x.is_empty()).collect();
@@ -514,6 +527,38 @@ impl CodeIndex {
                         }
                     }
                     return Vec::new();
+                }
+                if let Some(ns) = spec.strip_prefix("php:") {
+                    // the longest suffix of the namespace path that names a file (the first segment is often renamed)
+                    let segs: Vec<&str> = ns.split('/').collect();
+                    for k in 0..segs.len().saturating_sub(1).max(1) {
+                        let key = format!("{}.php", segs[k..].join("/")).to_lowercase();
+                        if let Some(&(_, id)) = lc_suffix.get(&key).and_then(|v| v.iter().min()) {
+                            return vec![id];
+                        }
+                    }
+                    return Vec::new();
+                }
+                if from.ends_with(".rb") {
+                    let key = match spec.strip_prefix("rb:") {
+                        Some(m) => format!("{m}.rb"),
+                        None => format!(
+                            "{}.rb",
+                            normalize_posix(&format!("{}/{}", dirname(from), spec))
+                        ),
+                    };
+                    let key = key.trim_end_matches(".rb.rb").to_lowercase();
+                    let key = if key.ends_with(".rb") {
+                        key
+                    } else {
+                        format!("{key}.rb")
+                    };
+                    return lc_suffix
+                        .get(&key)
+                        .and_then(|v| v.iter().min())
+                        .map(|x| x.1)
+                        .into_iter()
+                        .collect();
                 }
                 if let Some(spec) = spec.strip_prefix("jvm:") {
                     // a package (.*), or a class file; a Kotlin class may live in a file named otherwise: its package folder

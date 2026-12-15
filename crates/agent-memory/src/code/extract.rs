@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Tree};
 
 /// Bump when the output changes: indexes and cached parses are rebuilt.
-pub const EXTRACT_VERSION: u32 = 1015;
+pub const EXTRACT_VERSION: u32 = 1017;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
@@ -1167,6 +1167,14 @@ pub fn extract_for(lang: super::languages::Lang, tree: &Tree, src: &[u8]) -> Ext
         Lang::Dart => super::extract_dart::extract_dart(tree, src),
         Lang::Java => super::extract_jvm::extract_jvm(tree, src, false),
         Lang::Kotlin => super::extract_jvm::extract_jvm(tree, src, true),
+        Lang::Swift => {
+            super::extract_more::extract_more(super::extract_more::More::Swift, tree, src)
+        }
+        Lang::Php => super::extract_more::extract_more(super::extract_more::More::Php, tree, src),
+        Lang::CSharp => {
+            super::extract_more::extract_more(super::extract_more::More::CSharp, tree, src)
+        }
+        Lang::Ruby => super::extract_more::extract_more(super::extract_more::More::Ruby, tree, src),
         _ => extract(tree, src),
     }
 }
@@ -1191,6 +1199,13 @@ pub fn is_test_path(path: &str) -> bool {
         || file.ends_with("_test.dart")
         || ([".java", ".kt"].iter().any(|e| file.ends_with(e))
             && (file.contains("Test.") || file.contains("Tests.") || file.contains("Spec.")))
+        || [".swift", ".cs", ".php"]
+            .iter()
+            .any(|e| file.ends_with(&format!("Test{e}")) || file.ends_with(&format!("Tests{e}")))
+        || file.ends_with("_spec.rb")
+        || file.ends_with("_test.rb")
+        || dirs.contains(&"spec")
+        || dirs.contains(&"Tests")
         || path.contains("/src/test/")
         || path.contains("/src/androidTest/")
         || dirs.contains(&"integration_test")

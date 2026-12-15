@@ -13,6 +13,10 @@ pub enum Lang {
     Dart,
     Java,
     Kotlin,
+    Swift,
+    Php,
+    CSharp,
+    Ruby,
     DotEnv,
     Dockerfile,
     Yaml,
@@ -30,6 +34,10 @@ impl Lang {
             Lang::Dart => "dart",
             Lang::Java => "java",
             Lang::Kotlin => "kotlin",
+            Lang::Swift => "swift",
+            Lang::Php => "php",
+            Lang::CSharp => "csharp",
+            Lang::Ruby => "ruby",
             Lang::DotEnv => "dotenv",
             Lang::Dockerfile => "dockerfile",
             Lang::Yaml => "yaml",
@@ -60,6 +68,10 @@ impl Lang {
             Lang::Dart => tree_sitter_dart::LANGUAGE.into(),
             Lang::Java => tree_sitter_java::LANGUAGE.into(),
             Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+            Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
+            Lang::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+            Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+            Lang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
             Lang::DotEnv | Lang::Dockerfile | Lang::Yaml | Lang::Terraform => {
                 unreachable!("{} files are read without a grammar", self.name())
             }
@@ -132,6 +144,10 @@ pub fn language_for(path: &str) -> Option<Lang> {
         "dart" => Some(Lang::Dart),
         "java" => Some(Lang::Java),
         "kt" | "kts" => Some(Lang::Kotlin),
+        "swift" => Some(Lang::Swift),
+        "php" => Some(Lang::Php),
+        "cs" => Some(Lang::CSharp),
+        "rb" | "rake" => Some(Lang::Ruby),
         _ => None,
     }
 }
