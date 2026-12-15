@@ -33,6 +33,10 @@ const SKIP_DIRS: &[&str] = &[
     ".pytest_cache",
     "migrations",
     ".dart_tool",
+    "bin",
+    "obj",
+    ".build",
+    "DerivedData",
     "Pods",
     ".gradle",
 ];
