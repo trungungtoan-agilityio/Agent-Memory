@@ -312,8 +312,9 @@ fn the_repository_settings_choose_model_and_batch_size() {
         None,
         ProcessorHandle::detached(),
     );
-    for _ in 0..3 {
-        ing.tool(&json!({ "session_id": "s", "cwd": "/tmp/x", "tool_name": "Edit", "tool_input": {}, "tool_response": "ok" })).ok().unwrap();
+    // three different files (identical calls would be sent once)
+    for n in 0..3 {
+        ing.tool(&json!({ "session_id": "s", "cwd": "/tmp/x", "tool_name": "Edit", "tool_input": { "file_path": format!("src/f{n}.ts") }, "tool_response": "ok" })).ok().unwrap();
     }
     let empty = json!({ "observations": [], "items": [], "updates": [] });
     let (base, seen) = fake_api(vec![reply(empty.clone()), reply(empty)]);

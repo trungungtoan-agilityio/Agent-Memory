@@ -1,5 +1,6 @@
 //! The local worker: hook events, the queue, the code maps, the API.
 
+pub mod compact;
 pub mod compressor;
 pub mod ingest;
 pub mod processor;

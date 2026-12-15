@@ -71,7 +71,10 @@ impl Default for QueueSettings {
 struct Lot {
     compressor: Arc<dyn Compressor>,
     max_attempts: i64,
+    /// every event of the lot (all are done once compressed)
     events: Vec<crate::memory::store::RawEvent>,
+    /// what is sent: repeats, noise and bulk removed (plan v5)
+    send: Vec<crate::memory::store::RawEvent>,
     prompts: Vec<crate::memory::store::Prompt>,
     open: Vec<crate::memory::history::Item>,
 }
@@ -165,10 +168,12 @@ impl Processor {
             .rposition(|p| p.created_at <= first_at)
             .unwrap_or(0);
         let prompts: Vec<_> = all[from..].iter().rev().take(5).rev().cloned().collect();
+        let send = super::compact::compact(&events);
         Some(Lot {
             compressor,
             max_attempts,
             events,
+            send,
             prompts,
             open,
         })
@@ -179,7 +184,12 @@ impl Processor {
             return false;
         };
         let ids: Vec<i64> = lot.events.iter().map(|e| e.id).collect();
-        match lot.compressor.observe(&lot.prompts, &lot.events, &lot.open) {
+        if lot.send.is_empty() {
+            // nothing worth remembering (only reads and lock files): done without a call
+            let _ = self.store.mark_events_done(&ids);
+            return true;
+        }
+        match lot.compressor.observe(&lot.prompts, &lot.send, &lot.open) {
             Ok(result) => self.apply(session_id, &ids, result, lot.max_attempts),
             Err(CompressError::Later(m)) => {
                 (self.log)(&format!("compression paused: {m}"));
@@ -291,7 +301,12 @@ impl Processor {
             let Some(b) = lot.compressor.batch() else {
                 continue;
             };
-            match b.observe_request(&lot.prompts, &lot.events, &lot.open) {
+            if lot.send.is_empty() {
+                let ids: Vec<i64> = lot.events.iter().map(|e| e.id).collect();
+                let _ = self.store.mark_events_done(&ids);
+                continue;
+            }
+            match b.observe_request(&lot.prompts, &lot.send, &lot.open) {
                 Ok(params) => {
                     let ids: Vec<i64> = lot.events.iter().map(|e| e.id).collect();
                     let (first, last) = (ids[0], ids[ids.len() - 1]);
