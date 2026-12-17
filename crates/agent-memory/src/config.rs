@@ -72,6 +72,11 @@ pub struct ContextSettings {
     pub summaries: usize,
     pub observations: usize,
     pub token_budget: usize,
+    /// Plan v5 step 5, off by default: pick by rings (this work, related features, recent)
+    /// instead of only the most recent.
+    pub rings: bool,
+    /// How many neighbour features of the code map make the "related" ring.
+    pub related_features: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -131,6 +136,8 @@ impl Default for ContextSettings {
             summaries: 5,
             observations: 30,
             token_budget: 4000,
+            rings: false,
+            related_features: 3,
         }
     }
 }

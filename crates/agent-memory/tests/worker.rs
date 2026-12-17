@@ -1299,3 +1299,92 @@ fn merged_mcp_tools_route_to_their_handlers() {
         "memory: unknown action \"nope\""
     );
 }
+
+#[test]
+fn session_start_context_by_rings_behind_the_flag() {
+    let root = shop_repo();
+    git(&root, &["checkout", "-qb", "feat/receipts"]);
+    // an uncommitted edit: the work touches the receipts feature
+    let service = root.join("src/receipts/receipt.service.ts");
+    let text = std::fs::read_to_string(&service).unwrap();
+    std::fs::write(
+        &service,
+        format!("{text}\nexport const RECEIPT_PREFIX = \"R\";\n"),
+    )
+    .unwrap();
+    let home = temp();
+    let db = home.join("agent-memory.db");
+    let registry = Registry::new(&home, 50_000, false, Arc::new(|_| {}));
+    let tree = registry.get(&root).unwrap();
+    registry.ensure_fresh(&tree, true);
+    let project = agent_memory::memory::context::project_for(&root);
+    let r = root.to_string_lossy().to_string();
+    {
+        let s = Store::open(&db).unwrap();
+        s.upsert_session("old", &project, &r, 1).unwrap();
+        let add = |title: &str, at: i64, branch: &str, feature: &'static str| {
+            s.add_observations(
+                "old",
+                &project,
+                &[draft(title)],
+                at,
+                Some(branch),
+                None,
+                &|_| Some(feature.to_string()),
+            )
+            .unwrap();
+        };
+        add("Receipts emit events on the bus", 1_000, "main", "receipt");
+        add("Money is formatted in one place", 1_100, "main", "shared");
+        // newer work elsewhere fills the recent context
+        for i in 0..40 {
+            add(
+                &format!("Enrollment tweak {i}"),
+                2_000 + i,
+                "feat/enroll",
+                "enrollment",
+            );
+        }
+    }
+    let start = |ing: &Ingest, id: &str| -> String {
+        ing.session_start(&json!({ "session_id": id, "cwd": r }))
+            .ok()
+            .unwrap()["context"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // off by default: the recent context, as before
+    let off = start(
+        &ingest_for(&db, Settings::default(), Some(registry.clone())),
+        "s-off",
+    );
+    assert!(!off.contains("## This work"), "{off}");
+    assert!(!off.contains("Receipts emit events"), "{off}");
+    let mut settings = Settings::default();
+    settings.context.rings = true;
+    settings.context.token_budget = 700;
+    let ing = ingest_for(&db, settings, Some(registry.clone()));
+    let on = start(&ing, "s-on");
+    assert!(
+        on.contains("## This work (branch feat/receipts; features receipt)\n- #1 "),
+        "{on}"
+    );
+    // receipt imports money and the bus (shared) in the code map
+    assert!(
+        on.contains("## Related features (money, shared)\n- #2 "),
+        "{on}"
+    );
+    assert!(on.contains("Money is formatted in one place"), "{on}");
+    assert!(
+        on.contains("## Recent observations (newest first)\n- #42 "),
+        "{on}"
+    );
+    assert!(on.contains("# Code map of this repository"), "{on}");
+    // the first prompt goes on as before
+    let p = ing
+        .prompt(&json!({ "session_id": "s-on", "cwd": r, "prompt": "go on with receipts" }))
+        .ok()
+        .unwrap();
+    assert_eq!(p["stored"], true);
+}

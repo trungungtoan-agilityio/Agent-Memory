@@ -2,12 +2,13 @@
 
 use super::processor::ProcessorHandle;
 use super::registry::{Registry, Tree};
-use crate::code::git::{current_branch, repo_id};
+use crate::code::git::{current_branch, git_top_level, repo_id};
 use crate::code::guard::{check_edit, relative_in_root, EditInput};
 use crate::config::{is_skipped_tool, team_config, tree_root, with_team, Settings};
 use crate::memory::context::{build_context, project_for};
 use crate::memory::history::History;
 use crate::memory::privacy::{clean_value, is_fully_private, scrub};
+use crate::memory::rings;
 use crate::memory::secrets::never_send;
 use crate::memory::store::{now_ms, Store};
 use crate::memory::transcript::read_assistant_text;
@@ -195,7 +196,19 @@ impl Ingest {
             f(&b.cwd);
         }
         let settings = self.settings_at(&b.cwd);
-        let memory = build_context(&self.store.lock().unwrap(), &project, &settings.context);
+        let memory = if settings.context.rings {
+            let focus = self.focus(&b.cwd, &b.session_id, &project, &settings.context);
+            rings::select(
+                &self.store.lock().unwrap(),
+                &project,
+                &settings.context,
+                Some(&focus),
+                None,
+            )
+            .text
+        } else {
+            build_context(&self.store.lock().unwrap(), &project, &settings.context)
+        };
         let map = self.code_map_context(&b.cwd, settings.code_map.context_tokens);
         let off = if self.compressing {
             String::new()
@@ -208,6 +221,50 @@ impl Ingest {
             .collect::<Vec<_>>()
             .join("\n\n");
         Ok(json!({ "context": context }))
+    }
+
+    /// What the session's work is about, for the context by rings (plan v5 step 5).
+    fn focus(
+        &self,
+        cwd: &Path,
+        session: &str,
+        project: &str,
+        opts: &crate::config::ContextSettings,
+    ) -> rings::Focus {
+        let tree = self.tree(cwd);
+        let root = tree
+            .as_ref()
+            .map(|t| t.root.clone())
+            .or_else(|| git_top_level(cwd));
+        let from_memory = {
+            let store = self.store.lock().unwrap();
+            let branch = store
+                .get_session(session)
+                .and_then(|s| s.branch)
+                .or_else(|| root.as_ref().and_then(|r| current_branch(r)));
+            let branch = rings::work_branch(branch);
+            let features = branch
+                .as_deref()
+                .map(|b| rings::branch_features(&store, project, b, None))
+                .unwrap_or_default();
+            (branch, features)
+        };
+        let (branch, features) = from_memory;
+        // Lock order everywhere: a code map is never locked while the store is held.
+        match &tree {
+            Some(t) => {
+                let changed = rings::changed_files(&t.root);
+                let code = t.code.lock().unwrap();
+                rings::make_focus(
+                    branch,
+                    features,
+                    Some(&code),
+                    &changed,
+                    opts.related_features,
+                )
+            }
+            None => rings::make_focus(branch, features, None, &[], opts.related_features),
+        }
     }
 
     /// The feature map of the working tree, once it has been indexed.

@@ -7,7 +7,8 @@ Usage:
   agent-memory mcp                       the MCP server on stdio
   agent-memory worker                    run the worker in the foreground
   agent-memory start | stop | status     manage the background worker
-  agent-memory context [path]            what a new session in this folder would get
+  agent-memory context [path] [--rings|--recent] [--json]   what a new session in this folder would get
+  agent-memory context --compare [path] [--sessions N] [--json]   recent vs rings, replayed on past sessions
   agent-memory search <words…>           search observations of the current project
   agent-memory index [path]              index the code of a working tree (only changed files, in parallel)
   agent-memory where <words…> [--workspace] [--json]   find where code lives (Vietnamese words go through the glossary)

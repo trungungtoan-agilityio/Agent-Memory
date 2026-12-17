@@ -171,7 +171,7 @@ fn session_from(r: &Row) -> rusqlite::Result<Session> {
     })
 }
 
-fn observation_from(r: &Row) -> rusqlite::Result<Observation> {
+pub(crate) fn observation_from(r: &Row) -> rusqlite::Result<Observation> {
     Ok(Observation {
         id: r.get("id")?,
         session_id: r.get("session_id")?,
@@ -189,7 +189,7 @@ fn observation_from(r: &Row) -> rusqlite::Result<Observation> {
     })
 }
 
-fn summary_from(r: &Row) -> rusqlite::Result<Summary> {
+pub(crate) fn summary_from(r: &Row) -> rusqlite::Result<Summary> {
     Ok(Summary {
         id: r.get("id")?,
         session_id: r.get("session_id")?,

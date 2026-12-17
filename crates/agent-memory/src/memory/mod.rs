@@ -7,6 +7,7 @@ pub mod history;
 pub mod presence;
 pub mod privacy;
 pub mod record;
+pub mod rings;
 pub mod schema;
 pub mod secrets;
 pub mod store;
