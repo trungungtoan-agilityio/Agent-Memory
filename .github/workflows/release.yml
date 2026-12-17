@@ -7,14 +7,20 @@ permissions:
 jobs:
   build:
     strategy:
+      # one platform failing must not cancel the others
+      fail-fast: false
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, asset: agent-memory-linux-x86_64 }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: agent-memory-linux-aarch64 }
-          - { os: macos-13, target: x86_64-apple-darwin, asset: agent-memory-macos-x86_64 }
-          - { os: macos-14, target: aarch64-apple-darwin, asset: agent-memory-macos-aarch64 }
+          # macos-13 never got a runner and macos-14 was cancelled at once (v0.2.0): the images the
+          # CI uses (macos-latest) and the Intel image (macos-15-intel)
+          - { os: macos-15-intel, target: x86_64-apple-darwin, asset: agent-memory-macos-x86_64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: agent-memory-macos-aarch64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: agent-memory-windows-x86_64.exe }
     runs-on: ${{ matrix.os }}
+    # a runner label that no longer exists waits in the queue for a day otherwise
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,6 +40,8 @@ jobs:
   checksums:
     # SHA256SUMS of every asset, which scripts/install.sh checks before using one (#32)
     needs: build
+    # the assets that were built still get their sums when one platform fails
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: SHA256SUMS
