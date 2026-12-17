@@ -8,7 +8,7 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 pub const ITEM_KINDS: &[&str] = &["feature", "decision", "bug"];
-const DONE: &[&str] = &["merged", "abandoned", "superseded", "fixed", "wontfix"];
+pub(crate) const DONE: &[&str] = &["merged", "abandoned", "superseded", "fixed", "wontfix"];
 
 pub fn statuses(kind: &str) -> &'static [&'static str] {
     match kind {
@@ -185,7 +185,7 @@ fn json_list(v: Option<String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn item_from(r: &Row) -> rusqlite::Result<Item> {
+pub(crate) fn item_from(r: &Row) -> rusqlite::Result<Item> {
     Ok(Item {
         id: r.get("id")?,
         uid: r.get::<_, Option<String>>("uid")?.unwrap_or_default(),

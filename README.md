@@ -12,7 +12,7 @@ Claude Code ──hooks──▶ worker (127.0.0.1) ──▶ SQLite + FTS5 ◀�
 
 | Moment | What happens |
 |---|---|
-| **SessionStart** | Recent summaries and an index of recent observations for the project are added to Claude's context. |
+| **SessionStart** | Recent summaries and an index of recent observations for the project are added to Claude's context (or, with `context.rings`, the current work, related features and recent work: see Settings). |
 | **UserPromptSubmit** | The prompt is stored (without `<private>…</private>` parts). |
 | **PostToolUse** | The tool call (input and output, cleaned and cut to size) is queued. |
 | *Background* | The worker sends queued calls to Claude in batches and stores the observations it writes. |
@@ -205,7 +205,7 @@ The worker starts on its own the first time a hook runs. By hand:
 agent-memory start     # background worker
 agent-memory status    # is it up, and counts
 agent-memory stop
-agent-memory context   # what a new session in this folder would get
+agent-memory context   # what a new session in this folder would get (--rings, --compare: see Settings)
 agent-memory search sqlite lock
 ```
 
@@ -224,7 +224,7 @@ Open **http://127.0.0.1:37888** to browse and search the memory.
   "maxToolChars": 6000,
   "skipTools": ["TodoWrite", "Read", "Grep", "Glob", "LS", "ListMcpResourcesTool", "mcp__agent-memory__*"],
   "dailyTokenLimit": 2000000,
-  "context": { "summaries": 5, "observations": 30, "tokenBudget": 4000 },
+  "context": { "summaries": 5, "observations": 30, "tokenBudget": 4000, "rings": false, "relatedFeatures": 3 },
   "maxAttempts": 3,
   "neverSend": ["config/prod.*"],
   "guard": { "mode": "block-once", "impactFiles": 3 },
@@ -258,6 +258,29 @@ A repository can carry the team's settings in `.agentmem/config.json` (same keys
 The worker re-reads the file when it changes; the CLI reads it on each run. Compression also follows it per repository: `model`, `effort`, `batchSize` and `maxAttempts` of the repository a batch comes from are used.
 
 Environment: `AGENT_MEMORY_HOME` (data folder, default `~/.agent-memory`), `AGENT_MEMORY_PORT`, `AGENT_MEMORY_PROJECT` (force the project name), `AGENT_MEMORY_WORKER_CMD` (JSON array: another worker command), `ANTHROPIC_BASE_URL`.
+
+### Session-start context by rings (experimental, off by default)
+
+By default a new session gets the most recent memory. Picking only by the work at hand would lose related context, so `"context": { "rings": true }` shares the same `tokenBudget` between rings:
+
+| Ring | What | Budget |
+|---|---|---|
+| 0 | pinned memory, open work (open work of this branch first) | pinned always; open work at most 20% |
+| 1 · this work | last sessions on the current branch (with their next steps), items and observations made on it or in the features its changed files belong to | at most 40% of the rest |
+| 2 · related | decisions, bugs and notes of the features next to those in the code map (imports, calls, renders, API calls, tests, either way) | at most 25% of the rest, plus what ring 1 left |
+| 3 · recent | the newest sessions and observations, as without rings | everything left: at least 35% |
+
+Nothing is shown twice. On `main`, `master` or `develop` there is no work branch, so ring 1 comes only from the features of uncommitted changes. Without a code map, ring 1 comes only from what memory has for the branch and ring 2 is empty. With nothing known, the context is the recent one. `relatedFeatures` (default 3) sets how many neighbour features make ring 2.
+
+Try it before turning it on:
+
+```bash
+agent-memory context --rings          # what a new session here would get with rings
+agent-memory context --rings --json   # with the focus (branch, features, related) and what was picked
+agent-memory context --compare        # recent vs rings, replayed on the last 20 sessions
+```
+
+`--compare` rebuilds both contexts as they would have been at the start of each past session (only memory made before it) and counts the lines about what that session then worked on (its features or its branch). The files changed at the time are not known, so the replay uses the branch and today's code map: rings score a little lower there than live.
 
 ## Privacy
 

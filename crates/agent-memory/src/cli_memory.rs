@@ -1,12 +1,13 @@
 //! Worker and memory commands of the CLI (same names as the TypeScript CLI).
 
-use crate::code::git::{git_top_level, repo_id};
+use crate::code::git::{current_branch, git_top_level, repo_id};
 use crate::config::{ensure_home, load_settings};
 use crate::hook::{spawn_worker, worker_up};
 use crate::memory::context::{build_context, project_for};
 use crate::memory::git_sync::sync_repo;
 use crate::memory::history::{export_markdown, format_items, History, ITEM_KINDS};
 use crate::memory::record;
+use crate::memory::rings;
 use crate::memory::store::{now_ms, MemoryKind, SearchOptions, Store};
 use crate::memory::team::{By, TeamFiles};
 use std::time::Duration;
@@ -119,12 +120,85 @@ pub fn run(cmd: &str, rest: &[String]) -> Result<(), String> {
             }
         }
         "context" => {
-            let dir = rest.first().map(std::path::PathBuf::from).unwrap_or(cwd);
-            let text = build_context(
-                &open_store()?,
-                &project_for(&dir),
-                &load_settings()?.context,
-            );
+            let flag = |f: &str| rest.iter().any(|a| a == f);
+            let mut dir = cwd;
+            let mut sessions = 20usize;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--sessions" => {
+                        i += 1;
+                        sessions = rest
+                            .get(i)
+                            .and_then(|n| n.parse().ok())
+                            .ok_or("--sessions needs a number")?;
+                    }
+                    a if a.starts_with("--") => {}
+                    a => dir = std::path::PathBuf::from(a),
+                }
+                i += 1;
+            }
+            let settings = crate::config::settings_for(crate::config::tree_root(&dir).as_deref())?;
+            let store = open_store()?;
+            let project = project_for(&dir);
+            let rings_on = flag("--rings") || (settings.context.rings && !flag("--recent"));
+            // the code map, when this folder has been indexed
+            let root = git_top_level(&dir);
+            let code = match &root {
+                Some(r) => {
+                    let home = ensure_home().map_err(|e| e.to_string())?;
+                    crate::code::service::CodeService::open(r, &home)
+                        .ok()
+                        .filter(|c| c.is_indexed())
+                }
+                None => None,
+            };
+            if flag("--compare") {
+                let rows =
+                    rings::compare(&store, &project, &settings.context, sessions, code.as_ref());
+                if flag("--json") {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!("{}", rings::format_compare(&rows));
+                }
+                return Ok(());
+            }
+            let text = if rings_on {
+                let branch = root.as_ref().and_then(|r| current_branch(r));
+                let branch = rings::work_branch(branch);
+                let from_memory = branch
+                    .as_deref()
+                    .map(|b| rings::branch_features(&store, &project, b, None))
+                    .unwrap_or_default();
+                let changed = root
+                    .as_ref()
+                    .map(|r| rings::changed_files(r))
+                    .unwrap_or_default();
+                let focus = rings::make_focus(
+                    branch,
+                    from_memory,
+                    code.as_ref(),
+                    &changed,
+                    settings.context.related_features,
+                );
+                let sel = rings::select(&store, &project, &settings.context, Some(&focus), None);
+                if flag("--json") {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "focus": focus, "tokens": sel.tokens, "picked": sel.picked, "text": sel.text
+                        }))
+                        .map_err(|e| e.to_string())?
+                    );
+                    return Ok(());
+                }
+                sel.text
+            } else {
+                build_context(&store, &project, &settings.context)
+            };
             println!(
                 "{}",
                 if text.is_empty() {

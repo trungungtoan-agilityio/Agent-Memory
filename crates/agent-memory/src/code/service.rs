@@ -437,6 +437,11 @@ impl CodeService {
 
     /// The feature most of these files belong to.
     pub fn feature_of(&self, files: &[String]) -> Option<String> {
+        self.features_of(files).into_iter().next()
+    }
+
+    /// Every feature these files belong to, the one with most files first.
+    pub fn features_of(&self, files: &[String]) -> Vec<String> {
         let mut count: IndexMap<String, usize> = IndexMap::new();
         let root = format!("{}/", self.root.to_string_lossy());
         for p in files {
@@ -456,7 +461,37 @@ impl CodeService {
         }
         let mut v: Vec<(String, usize)> = count.into_iter().collect();
         v.sort_by_key(|x| std::cmp::Reverse(x.1));
-        v.into_iter().next().map(|(k, _)| k)
+        v.into_iter().map(|(k, _)| k).collect()
+    }
+
+    /// Features linked to these ones in the code map (imports, calls, renders,
+    /// events, API calls, tests, in either direction), most links first.
+    pub fn neighbor_features(&self, keys: &[String], limit: usize) -> Vec<String> {
+        if keys.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let marks = vec!["?"; keys.len()].join(",");
+        let sql = format!(
+            "WITH mine AS (SELECT ff.file_id FROM feature_files ff JOIN features f ON f.id = ff.feature_id WHERE f.key IN ({marks})),
+                  links AS (
+                    SELECT e.target_file_id AS other FROM edges e WHERE e.file_id IN (SELECT file_id FROM mine) AND e.target_file_id IS NOT NULL
+                    UNION ALL
+                    SELECT e.file_id AS other FROM edges e WHERE e.target_file_id IN (SELECT file_id FROM mine)
+                  )
+             SELECT f.key, COUNT(*) AS n FROM links l JOIN feature_files ff ON ff.file_id = l.other JOIN features f ON f.id = ff.feature_id
+             WHERE f.key NOT IN ({marks}) GROUP BY f.key ORDER BY n DESC, f.key LIMIT ?"
+        );
+        let mut args: Vec<rusqlite::types::Value> = keys.iter().map(|k| k.clone().into()).collect();
+        args.extend(keys.iter().map(|k| rusqlite::types::Value::from(k.clone())));
+        args.push((limit as i64).into());
+        self.index
+            .db
+            .prepare(&sql)
+            .and_then(|mut st| {
+                st.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0))?
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn add_glossary(&mut self, items: &[Entry]) -> usize {
